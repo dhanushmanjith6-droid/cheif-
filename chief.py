@@ -33,11 +33,14 @@ from google import genai
 from google.genai import types
 
 from chief_app import (
+    DECIDER_CATALOG,
     DEFAULT_FALLBACK_MODELS,
     DEFAULT_IMAGE_FALLBACK_MODELS,
     DEFAULT_OPENAI_MODELS,
+    GUI_PROVIDER_MODELS,
     MODES,
     POINTER_TOLERANCES,
+    SUPPORTED_STT_LANGUAGES,
     AnswerCardState,
     AppNotesBridge,
     ChiefTTS,
@@ -45,8 +48,10 @@ from chief_app import (
     FastDecider,
     FastRouter,
     FrameGate,
+    GlobalHotkeyManager,
     HistoryStore,
     MemoryStore,
+    OptInTelemetryStore,
     RotatingScrubbedLog,
     ScreenState,
     SettledDesktopLayer,
@@ -54,7 +59,9 @@ from chief_app import (
     ShareConsentStore,
     StepTiming,
     TaskRecord,
+    TouchInterruptGuard,
     VisionFrameCache,
+    apply_privacy_masks,
     build_diagnostic_report,
     build_model_chain,
     build_provider_model_chain,
@@ -64,6 +71,7 @@ from chief_app import (
     check_secure_field_action,
     default_expectation_for_action,
     detect_password_manager_rects,
+    evaluate_decision,
     fast_capture_screen,
     generate_with_fallback,
     get_env_key,
@@ -72,11 +80,15 @@ from chief_app import (
     is_zero_quota_error,
     mask_outside_app,
     mask_rects_black,
+    normalize_provider_spec,
     release_all_inputs,
+    resolve_vendor_key,
     route_instant_command,
+    select_best_default_model,
     stream_gemini_chunks,
     stream_openai_chunks,
     stream_plan_events,
+    stream_provider_chunks,
     verify_private_frame,
     verify_state,
 )
@@ -394,18 +406,13 @@ class Chief:
         self.logger = RotatingScrubbedLog(DATA_DIR / "logs", base_name="chief.log", max_bytes=64 * 1024, backups=3)
         self.answer_card = AnswerCardState()
 
-        gemini_key = get_env_key("GEMINI_API_KEY")
-        openai_key = get_env_key("OPENAI_API_KEY")
-        if not gemini_key and not openai_key:
-            gemini_key = simpledialog.askstring(
-                "Chief", "Paste your Gemini API key (or cancel after setting OPENAI_API_KEY):", show="*"
-            ) or ""
-        if not gemini_key and not openai_key:
-            raise SystemExit("At least one API key (GEMINI_API_KEY or OPENAI_API_KEY) is required.")
+        gemini_key, _ = resolve_vendor_key("gemini")
+        openai_key, _ = resolve_vendor_key("openai")
         self.client = genai.Client(api_key=gemini_key) if gemini_key else None
         self._has_gemini = bool(gemini_key)
         self._has_openai = bool(openai_key)
-        default_model = BRAIN if self._has_gemini else DEFAULT_OPENAI_MODELS[0]
+        default_model = select_best_default_model()
+        self.telemetry_store = OptInTelemetryStore(DATA_DIR)
 
         root.title(f"Chief v{CHIEF_VERSION}")
         root.configure(bg="#15161c")
@@ -430,11 +437,16 @@ class Chief:
         model_menu = ttk.Combobox(
             top,
             textvariable=self.model_var,
-            values=build_model_chain(default_model, (*DEFAULT_FALLBACK_MODELS, *DEFAULT_OPENAI_MODELS)),
+            values=build_model_chain(default_model, (*GUI_PROVIDER_MODELS, *DEFAULT_FALLBACK_MODELS, *DEFAULT_OPENAI_MODELS)),
             state="readonly",
-            width=20,
+            width=22,
         )
-        model_menu.pack(side="left", padx=(4, 8))
+        model_menu.pack(side="left", padx=(4, 6))
+
+        tk.Label(top, text="Decider:", bg="#1b1d26", fg="#cbd5e1", font=("Segoe UI", 9)).pack(side="left")
+        self.decider_var = tk.StringVar(value="local")
+        dec_menu = ttk.Combobox(top, textvariable=self.decider_var, values=list(DECIDER_CATALOG), state="readonly", width=13)
+        dec_menu.pack(side="left", padx=(4, 8))
 
         self.mask_pw_var = tk.BooleanVar(value=True)
         tk.Checkbutton(
@@ -917,12 +929,9 @@ class Chief:
                 model_shot = downscale(shot, 1280) if send_img else None
 
                 def _stream_fn(model_name: str):
-                    if is_openai_model(model_name):
-                        return stream_openai_chunks(
-                            model_name, system_instruction=SYSTEM, prompt=prompt, image=model_shot
-                        )
-                    return stream_gemini_chunks(
-                        self.client, model_name, system_instruction=SYSTEM, prompt=prompt, image=model_shot
+                    # Prefer Freefall thin-HTTP adapters across all 10+ vendors to avoid SDK drift.
+                    return stream_provider_chunks(
+                        model_name, system_instruction=SYSTEM, prompt=prompt, image=model_shot
                     )
 
                 def _on_switch(old_m: str, new_m: str, reason: str):
@@ -1565,7 +1574,7 @@ class Chief:
             self.frames[0].save(path)
 
 
-if __name__ == "__main__":
+def launch_tk_console() -> None:
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)   # accurate clicks on scaled screens
     except Exception:
@@ -1573,3 +1582,16 @@ if __name__ == "__main__":
     root = tk.Tk()
     Chief(root)
     root.mainloop()
+
+
+if __name__ == "__main__":
+    cli_cmds = {
+        "gui", "run", "serve", "brain", "client", "mcp", "doctor",
+        "replay", "bench", "models", "speech-model", "plugins",
+        "autostart", "update-check", "--help", "-h",
+    }
+    if len(sys.argv) > 1 and sys.argv[1] in cli_cmds:
+        from chief_app.cli import main as cli_main
+
+        raise SystemExit(cli_main(sys.argv[1:]))
+    launch_tk_console()

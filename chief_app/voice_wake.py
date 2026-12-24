@@ -433,6 +433,7 @@ def transcribe_wav_openai(
     *,
     api_key: str | None = None,
     base_url: str | None = None,
+    language: str = "en",
     models: tuple[str, ...] = ("gpt-4o-mini-transcribe", "whisper-1"),
     timeout_s: float = 15.0,
     opener=None,
@@ -447,8 +448,11 @@ def transcribe_wav_openai(
 
     last_exc: BaseException | None = None
     for model in models:
+        fields = {"model": model}
+        if language and language != "auto":
+            fields["language"] = language
         body, content_type = _build_multipart(
-            {"model": model, "language": "en"},
+            fields,
             "file",
             "command.wav",
             wav_bytes,
@@ -576,11 +580,22 @@ def transcribe_wav_windows(wav_bytes: bytes, min_confidence: float = 0.35) -> st
                 pass
 
 
-def transcribe_wav(wav_bytes: bytes, min_confidence: float = 0.35) -> str:
-    """Transcribe audio trying OpenAI -> Gemini -> offline Windows Speech."""
+def transcribe_wav(
+    wav_bytes: bytes,
+    min_confidence: float = 0.35,
+    *,
+    language: str = "en",
+    local_only: bool = False,
+    local_stt_url: str = "http://127.0.0.1:8080/inference",
+) -> str:
+    """Transcribe audio; when `local_only=True`, strictly enforces loopback/on-device privacy."""
+    if local_only:
+        from .local_voice import transcribe_local_only
+
+        return transcribe_local_only(wav_bytes, stt_url=local_stt_url, language=language)
     if get_env_key("OPENAI_API_KEY"):
         try:
-            txt = transcribe_wav_openai(wav_bytes)
+            txt = transcribe_wav_openai(wav_bytes, language=language)
             if txt:
                 return txt
         except Exception:

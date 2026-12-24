@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+PackageIdentifier: Chief.Chief
+PackageVersion: 0.3.0
+PackageLocale: en-US
+Publisher: Chief Contributors
+PublisherUrl: https://github.com/dhanushmanjith6-droid/cheif-
+PackageName: Chief Companion
+PackageUrl: https://github.com/dhanushmanjith6-droid/cheif-
+License: MIT
+LicenseUrl: https://github.com/dhanushmanjith6-droid/cheif-/blob/main/LICENSE
+ShortDescription: Model-agnostic native Windows voice and screen computer-use agent with local voice, MCP, and four safety modes.
+Tags:
+  - ai
+  - agent
+  - voice
+  - computer-use
+  - mcp
+  - accessibility
+Installers:
+  - Architecture: x64
+    InstallerType: wix
+    InstallerUrl: https://github.com/dhanushmanjith6-droid/cheif-/releases/download/v0.3.0/Chief-0.3.0-windows-x64.msi
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    ProductCode: "{A14C62F3-42E1-4F91-B2A7-7C983E5A0011}"
+ManifestType: singleton
+ManifestVersion: 1.6.0

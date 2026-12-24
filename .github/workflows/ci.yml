@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  windows-verify:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install Python test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pillow pyautogui pyperclip websockets google-genai
+
+      - name: Build native Windows WPF shell (ChiefShell.exe)
+        run: |
+          dotnet build app_win/ChiefShell.csproj -c Release --configfile app_win/NuGet.Config
+          .\app_win\bin\Release\net10.0-windows\ChiefShell.exe --self-test
+
+      - name: Compile-check and run offline test matrix
+        env:
+          PYTHONPATH: src;.
+        run: |
+          python -m unittest discover -s tests -p "test_*.py" -v

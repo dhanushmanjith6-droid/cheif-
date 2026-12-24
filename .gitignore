@@ -5,3 +5,6 @@ __pycache__/
 .env
 *.png
 *.gif
+app_win/bin/
+app_win/obj/
+dist/

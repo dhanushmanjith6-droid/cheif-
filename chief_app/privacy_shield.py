@@ -252,3 +252,63 @@ class ShareConsentStore:
             self.path.unlink()
         except FileNotFoundError:
             pass
+
+
+def virtual_screen_bounds() -> tuple[int, int, int, int]:
+    """Return `(left, top, width, height)` of the multi-monitor virtual desktop."""
+    if os.name == "nt":
+        try:
+            u32 = ctypes.windll.user32
+            left = int(u32.GetSystemMetrics(76))   # SM_XVIRTUALSCREEN
+            top = int(u32.GetSystemMetrics(77))    # SM_YVIRTUALSCREEN
+            width = int(u32.GetSystemMetrics(78))  # SM_CXVIRTUALSCREEN
+            height = int(u32.GetSystemMetrics(79)) # SM_CYVIRTUALSCREEN
+            if width > 0 and height > 0:
+                return (left, top, width, height)
+        except Exception:
+            pass
+    return (0, 0, 1920, 1080)
+
+
+def detect_excluded_app_rects(exclude_apps: Iterable[str]) -> list[tuple[int, int, int, int]]:
+    """Find visible desktop window rects matching user-configured `--exclude-app` names."""
+    needles = tuple(str(a).strip().lower() for a in (exclude_apps or ()) if str(a).strip())
+    if not needles:
+        return []
+    rects: list[tuple[int, int, int, int]] = []
+    for title, rect in _enum_visible_windows():
+        low = title.lower()
+        if any(n in low for n in needles):
+            rects.append(rect)
+    return rects
+
+
+def apply_privacy_masks(
+    img: Image.Image,
+    *,
+    mask_passwords: bool = True,
+    exclude_apps: Iterable[str] = (),
+    private_app: str = "",
+    pw_rects_override: list[tuple[int, int, int, int]] | None = None,
+    exclude_rects_override: list[tuple[int, int, int, int]] | None = None,
+    app_rects_override: list[tuple[int, int, int, int]] | None = None,
+) -> tuple[Image.Image, list[tuple[int, int, int, int]] | None]:
+    """Apply password-manager masking, `--exclude-app` masking, and Private One-App masking."""
+    out = img.convert("RGB")
+    blackout: list[tuple[int, int, int, int]] = []
+    if mask_passwords:
+        blackout.extend(pw_rects_override if pw_rects_override is not None else detect_password_manager_rects())
+    excl = exclude_rects_override if exclude_rects_override is not None else detect_excluded_app_rects(exclude_apps)
+    blackout.extend(excl)
+    if blackout:
+        out = mask_rects_black(out, blackout)
+
+    app_rects: list[tuple[int, int, int, int]] | None = None
+    if private_app and private_app.strip():
+        app_rects = (
+            app_rects_override
+            if app_rects_override is not None
+            else detect_app_window_rects(private_app.strip())
+        )
+        out = mask_outside_app(out, app_rects)
+    return out, app_rects

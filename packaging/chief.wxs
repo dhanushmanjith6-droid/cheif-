@@ -1,0 +1,42 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Chief Companion"
+    Manufacturer="Chief Contributors"
+    Version="0.3.0.0"
+    UpgradeCode="9F4E8A31-6D4B-4C72-9D1A-8E5F2B44C1E0"
+    InstallerVersion="500"
+    Compressed="yes"
+    Scope="perUser">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="Chief">
+        <Component Id="ChiefNativeShell" Guid="A14C62F3-42E1-4F91-B2A7-7C983E5A0011">
+          <File Id="ChiefShellExe" Source="..\dist\stage\ChiefShell.exe" KeyPath="yes">
+            <Shortcut
+              Id="ChiefStartMenuShortcut"
+              Directory="ProgramMenuFolder"
+              Name="Chief Companion"
+              WorkingDirectory="INSTALLFOLDER"
+              Advertise="no" />
+            <Shortcut
+              Id="ChiefDesktopShortcut"
+              Directory="DesktopFolder"
+              Name="Chief Companion"
+              WorkingDirectory="INSTALLFOLDER"
+              Advertise="no" />
+          </File>
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="MainFeature" Title="Chief Native Windows Companion" Level="1">
+      <ComponentRef Id="ChiefNativeShell" />
+    </Feature>
+  </Package>
+</Wix>

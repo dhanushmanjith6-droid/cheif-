@@ -433,3 +433,51 @@ class AnswerCardState:
         self.is_error = False
         self.visible = False
         self.actions = []
+
+
+class TouchInterruptGuard:
+    """Pause Drive mode immediately when physical user pointer movement or key press occurs.
+
+    Respects Pointer Tolerance (`standard` = 28 px, `assistive` = 90 px) so tremors or
+    assistive pointer drift do not accidentally trip the pause guard.
+    """
+
+    TOLERANCE_PX: dict[str, int] = {"standard": 28, "assistive": 90}
+
+    def __init__(self, tolerance: str = "standard", cursor_fn: Callable[[], tuple[int, int]] | None = None) -> None:
+        self.tolerance = tolerance if tolerance in self.TOLERANCE_PX else "standard"
+        self._cursor_fn = cursor_fn or self._win32_cursor
+        self._expected_pos: tuple[int, int] | None = None
+        self.tripped_reason: str = ""
+
+    @staticmethod
+    def _win32_cursor() -> tuple[int, int]:
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            pt = wintypes.POINT()
+            if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+                return int(pt.x), int(pt.y)
+        except Exception:
+            pass
+        return (0, 0)
+
+    def arm_at_current(self) -> None:
+        self._expected_pos = self._cursor_fn()
+        self.tripped_reason = ""
+
+    def update_expected(self, x: int, y: int) -> None:
+        self._expected_pos = (int(x), int(y))
+
+    def check_interrupted(self) -> tuple[bool, str]:
+        if self._expected_pos is None:
+            return False, ""
+        cx, cy = self._cursor_fn()
+        ex, ey = self._expected_pos
+        limit = self.TOLERANCE_PX.get(self.tolerance, 28)
+        dist = ((cx - ex) ** 2 + (cy - ey) ** 2) ** 0.5
+        if dist > limit:
+            self.tripped_reason = f"Physical pointer moved ({dist:.0f}px > {limit}px {self.tolerance} tolerance); paused."
+            return True, self.tripped_reason
+        return False, ""
