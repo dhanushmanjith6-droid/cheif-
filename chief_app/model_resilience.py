@@ -79,6 +79,46 @@ def build_model_chain(
     return chain
 
 
+def build_provider_model_chain(
+    preferred: str,
+    *,
+    has_gemini: bool,
+    has_openai: bool,
+    gemini_models: Iterable[str] = DEFAULT_FALLBACK_MODELS,
+    openai_models: Iterable[str] | None = None,
+) -> list[str]:
+    """Build a failover chain across available providers, keeping `preferred` first."""
+    if openai_models is None:
+        from .openai_client import DEFAULT_OPENAI_MODELS
+
+        openai_models = DEFAULT_OPENAI_MODELS
+
+    pref = str(preferred or "").strip()
+    pref_is_openai = pref.lower().startswith("openai:")
+    candidates: list[str] = []
+    if pref:
+        candidates.append(pref)
+    if pref_is_openai:
+        if has_openai:
+            candidates.extend(openai_models)
+        if has_gemini:
+            candidates.extend(gemini_models)
+    else:
+        if has_gemini:
+            candidates.extend(gemini_models)
+        if has_openai:
+            candidates.extend(openai_models)
+
+    chain: list[str] = []
+    seen: set[str] = set()
+    for name in candidates:
+        clean = str(name or "").strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            chain.append(clean)
+    return chain
+
+
 def generate_with_fallback(
     call_fn: Callable[[str], Any],
     preferred_model: str,

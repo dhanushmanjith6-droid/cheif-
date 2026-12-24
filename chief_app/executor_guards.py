@@ -4,11 +4,19 @@ from __future__ import annotations
 
 import re
 import shlex
+import urllib.request
 from dataclasses import dataclass, field
 from typing import Callable
 from urllib.parse import quote, quote_plus
 
 from freefall import instant
+
+POSITIONAL_SCREEN_RE = re.compile(
+    r"\b(?:first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th|last|next|previous|"
+    r"this|that|here|on\s+screen|top|bottom|left|right|center|middle|corner|"
+    r"position|row|column|link|thumbnail|card)\b",
+    re.I,
+)
 
 _TYPO_FIXES: tuple[tuple[str, str], ...] = (
     (r"\byou\s+tube\b", "youtube"),
@@ -29,7 +37,74 @@ _KNOWN_SITES: dict[str, str] = {
     "google": "https://www.google.com",
 }
 
+_ZERO_MODEL_KEYS: dict[str, list[str]] = {
+    "next tab": ["ctrl", "tab"],
+    "prev tab": ["ctrl", "shift", "tab"],
+    "new tab": ["ctrl", "t"],
+    "open new tab": ["ctrl", "t"],
+    "close tab": ["ctrl", "w"],
+    "close this tab": ["ctrl", "w"],
+    "previous tab": ["ctrl", "shift", "tab"],
+    "reopen tab": ["ctrl", "shift", "t"],
+    "go back": ["alt", "left"],
+    "go forward": ["alt", "right"],
+    "refresh": ["f5"],
+    "reload": ["f5"],
+    "copy": ["ctrl", "c"],
+    "paste": ["ctrl", "v"],
+    "save": ["ctrl", "s"],
+    "select all": ["ctrl", "a"],
+    "full screen": ["f11"],
+    "fullscreen": ["f11"],
+    "mute": ["volumemute"],
+    "unmute": ["volumemute"],
+    "volume up": ["volumeup"],
+    "volume down": ["volumedown"],
+    "pause music": ["playpause"],
+    "next song": ["nexttrack"],
+    "skip song": ["nexttrack"],
+    "previous song": ["prevtrack"],
+    "switch window": ["alt", "tab"],
+    "show desktop": ["win", "d"],
+}
+
+_VIDEO_ID_RE = re.compile(r'"videoId":"([A-Za-z0-9_-]{11})"')
 _MULTI_STEP_RE = re.compile(r"\b(?:and|then|after|before)\b|[,;]", re.I)
+
+
+def has_positional_reference(text: str) -> bool:
+    """Return True when text refers to a specific position/item on screen."""
+    return bool(POSITIONAL_SCREEN_RE.search(str(text or "")))
+
+
+def resolve_youtube_watch_url(
+    query: str,
+    *,
+    opener=None,
+    timeout_s: float = 2.5,
+) -> str:
+    """Resolve the first YouTube search result directly to a `watch?v=<id>` autoplay URL.
+
+    Falls back cleanly to the search results URL if offline or timed out.
+    """
+    q = str(query or "").strip()
+    search_url = f"https://www.youtube.com/results?search_query={quote_plus(q)}"
+    if not q:
+        return "https://music.youtube.com"
+    try:
+        req = urllib.request.Request(
+            search_url,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+        )
+        open_fn = opener if opener is not None else urllib.request.urlopen
+        with open_fn(req, timeout=timeout_s) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
+        match = _VIDEO_ID_RE.search(html)
+        if match:
+            return f"https://www.youtube.com/watch?v={match.group(1)}"
+    except Exception:
+        pass
+    return search_url
 
 
 def _normalize_media_text(text: str) -> str:
@@ -40,11 +115,26 @@ def _normalize_media_text(text: str) -> str:
     return s
 
 
-def _route_media_or_web_command(text: str) -> list[dict] | None:
-    """Offline instant router for common media & web commands (zero LLM call)."""
+def _route_media_or_web_command(text: str, *, resolve_yt_autoplay: bool = False) -> list[dict] | None:
+    """Offline instant router for common media & web commands (zero LLM call).
+
+    CRITICAL: Requests containing positional/on-screen references (e.g.
+    "play the first song", "play song at top right", "open first link")
+    ALWAYS return None so the visual planner clicks the exact item on screen.
+    """
     s = _normalize_media_text(text)
     if not s or _MULTI_STEP_RE.search(s):
         return None
+
+    # Never hijack positional/deictic on-screen references into a search URL!
+    if has_positional_reference(s):
+        if s in _ZERO_MODEL_KEYS:
+            return [{"do": "key", "keys": list(_ZERO_MODEL_KEYS[s])}]
+        return None
+
+    # High-frequency zero-model keyboard/media/window shortcuts.
+    if s in _ZERO_MODEL_KEYS:
+        return [{"do": "key", "keys": list(_ZERO_MODEL_KEYS[s])}]
 
     # Direct known site opens ("open youtube", "open spotify", etc.)
     m_open = re.fullmatch(r"(?:open|launch|go\s+to)\s+(?:the\s+)?(.+?)(?:\s+app|\s+website|\s+site)?", s)
@@ -66,7 +156,12 @@ def _route_media_or_web_command(text: str) -> list[dict] | None:
     if m_yt:
         q = m_yt.group(1).strip()
         if q:
-            return [{"do": "open", "name": f"https://www.youtube.com/results?search_query={quote_plus(q)}"}]
+            url = (
+                resolve_youtube_watch_url(q)
+                if resolve_yt_autoplay
+                else f"https://www.youtube.com/results?search_query={quote_plus(q)}"
+            )
+            return [{"do": "open", "name": url}]
 
     # "play music from spotify" / "play <query> (on|from|in) spotify"
     if re.fullmatch(r"play\s+(?:some\s+)?(?:music|songs?|tracks?)\s+(?:on|from|in)\s+spotify", s):
@@ -77,12 +172,17 @@ def _route_media_or_web_command(text: str) -> list[dict] | None:
         if q:
             return [{"do": "open", "name": f"https://open.spotify.com/search/{quote(q)}"}]
 
-    # Short "play <query>" -> YouTube search (1-6 words)
+    # Short "play <query>" -> YouTube autoplay (or search URL when offline/fast mode)
     m_play = re.fullmatch(r"play\s+(.+)", s)
     if m_play:
         q = m_play.group(1).strip()
         if 1 <= len(q.split()) <= 6:
-            return [{"do": "open", "name": f"https://www.youtube.com/results?search_query={quote_plus(q)}"}]
+            url = (
+                resolve_youtube_watch_url(q)
+                if resolve_yt_autoplay
+                else f"https://www.youtube.com/results?search_query={quote_plus(q)}"
+            )
+            return [{"do": "open", "name": url}]
 
     # "search [google] for <query>" / "google <query>"
     m_search = re.fullmatch(r"(?:search(?:\s+(?:on\s+)?google)?\s+(?:for\s+)?|google\s+)(.+)", s)
@@ -226,15 +326,21 @@ def route_instant_command(
     now: float | None = None,
     app: str | None = None,
     platform_name: str = "windows",
+    resolve_yt_autoplay: bool = False,
 ) -> list[dict] | None:
-    """Match an instant command via `freefall.instant` with zero model calls.
+    """Match an instant command via zero-LLM rules or `freefall.instant`.
 
     Returns a list of Chief action dicts (which MUST still pass through safety
     checks and the active mode) or None when the request should go to the LLM.
     """
-    media_actions = _route_media_or_web_command(text)
+    media_actions = _route_media_or_web_command(text, resolve_yt_autoplay=resolve_yt_autoplay)
     if media_actions is not None:
         return media_actions
+    low = " ".join(str(text or "").strip().lower().split())
+    if has_positional_reference(low) and (
+        low.startswith(("play ", "open ", "click ", "watch "))
+    ):
+        return None
     intent = instant.match(
         text,
         last_scroll=last_scroll,

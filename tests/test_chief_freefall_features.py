@@ -21,29 +21,53 @@ for p in (str(SRC), str(ROOT)):
 from chief_app import (
     DEFAULT_FALLBACK_MODELS,
     DEFAULT_IMAGE_FALLBACK_MODELS,
+    DEFAULT_OPENAI_MODELS,
+    MCP_TOOLS,
+    POSITIONAL_HINT,
     AnswerCardState,
     AppNotesBridge,
+    ChiefTTS,
+    ChiefWakeListener,
+    FastDecider,
+    FastRouter,
     FrameGate,
     HistoryStore,
+    IncrementalActionParser,
     MemoryStore,
     MicrophoneAudioWatch,
     RotatingScrubbedLog,
+    ScreenState,
+    SettledDesktopLayer,
+    SettledScreenMonitor,
     ShareConsentStore,
     StepTiming,
     TaskRecord,
+    VisionFrameCache,
+    autocorrect_voice_text,
     build_diagnostic_report,
     build_model_chain,
+    build_openai_payload,
+    build_provider_model_chain,
+    call_openai_json,
     check_key_chord,
     check_modifiers_for_typing,
     check_secure_field_action,
+    default_expectation_for_action,
     generate_with_fallback,
+    has_positional_reference,
+    is_openai_model,
     is_point_inside_rects,
     is_zero_quota_error,
     mask_outside_app,
     mask_rects_black,
+    parse_wake_command,
     release_all_inputs,
+    resolve_youtube_watch_url,
     route_instant_command,
+    stream_plan_events,
+    transcribe_wav_openai,
     verify_private_frame,
+    verify_state,
 )
 from freefall import typed_text
 
@@ -442,6 +466,356 @@ class TestModelResilience(unittest.TestCase):
         self.assertEqual(res, "image_bytes_ok")
         self.assertEqual(used, "gemini-2.5-flash-image")
         self.assertEqual(calls, ["gemini-nano-banana-2.1", "gemini-3.1-flash-image", "gemini-2.5-flash-image"])
+
+
+class TestOpenAIClient(unittest.TestCase):
+    def test_build_openai_payload_text_and_image(self) -> None:
+        self.assertTrue(is_openai_model("openai:gpt-4.1-mini"))
+        self.assertFalse(is_openai_model("gemini-4-hydrogen"))
+
+        text_payload = build_openai_payload("openai:gpt-4.1-mini", "sys", "hello")
+        self.assertEqual(text_payload["model"], "gpt-4.1-mini")
+        self.assertEqual(text_payload["response_format"], {"type": "json_object"})
+        self.assertEqual(text_payload["messages"][1]["content"], "hello")
+
+        img = Image.new("RGB", (64, 48), (120, 140, 160))
+        img_payload = build_openai_payload("openai:gpt-4o", "sys", "see screen", image=img)
+        parts = img_payload["messages"][1]["content"]
+        self.assertIsInstance(parts, list)
+        self.assertEqual(parts[0]["type"], "text")
+        self.assertTrue(parts[1]["image_url"]["url"].startswith("data:image/jpeg;base64,"))
+
+    def test_call_openai_json_success_and_missing_key(self) -> None:
+        import io
+        import json
+
+        class _FakeResp:
+            def __init__(self, body: bytes) -> None:
+                self._buf = io.BytesIO(body)
+
+            def read(self) -> bytes:
+                return self._buf.read()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        seen_auth: list[str] = []
+
+        def fake_opener(req, timeout=0):
+            seen_auth.append(req.headers.get("Authorization", ""))
+            payload = {"choices": [{"message": {"content": '{"say":"ok","actions":[],"done":true}'}}]}
+            return _FakeResp(json.dumps(payload).encode("utf-8"))
+
+        out = call_openai_json(
+            "openai:gpt-4.1-mini",
+            system_instruction="sys",
+            prompt="ping",
+            api_key="sk-test-dummy-1234567890",
+            opener=fake_opener,
+        )
+        self.assertEqual(json.loads(out)["say"], "ok")
+        self.assertEqual(seen_auth, ["Bearer sk-test-dummy-1234567890"])
+
+        with self.assertRaises(ValueError):
+            call_openai_json("openai:gpt-4.1-mini", system_instruction="sys", prompt="ping", api_key="")
+
+    def test_http_error_redacts_key_and_cross_provider_failover(self) -> None:
+        import io
+        import urllib.error
+
+        secret_key = "sk-proj-fakeSecretKey1234567890"
+
+        def failing_opener(req, timeout=0):
+            err_body = io.BytesIO(f"429 quota exceeded for {secret_key}".encode("utf-8"))
+            raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, err_body)
+
+        with self.assertRaises(RuntimeError) as ctx:
+            call_openai_json(
+                "openai:gpt-4.1-mini",
+                system_instruction="sys",
+                prompt="ping",
+                api_key=secret_key,
+                opener=failing_opener,
+            )
+        self.assertNotIn(secret_key, str(ctx.exception))
+        self.assertIn("429", str(ctx.exception))
+
+        chain = build_provider_model_chain("openai:gpt-4.1-mini", has_gemini=True, has_openai=True)
+        self.assertEqual(chain[0], "openai:gpt-4.1-mini")
+        self.assertIn("gemini-4-hydrogen", chain)
+
+        gem_only = build_provider_model_chain("gemini-4-hydrogen", has_gemini=True, has_openai=False)
+        self.assertNotIn(DEFAULT_OPENAI_MODELS[0], gem_only)
+
+        calls: list[str] = []
+
+        def fake_multi(model: str):
+            calls.append(model)
+            if model.startswith("openai:"):
+                raise RuntimeError("503 UNAVAILABLE: overloaded")
+            return f"ok:{model}"
+
+        res, used = generate_with_fallback(
+            fake_multi,
+            "openai:gpt-4.1-mini",
+            fallback_models=chain,
+            retries_per_model=0,
+            sleep_fn=lambda _s: None,
+        )
+        self.assertEqual(used, "gemini-4-hydrogen")
+        self.assertEqual(res, "ok:gemini-4-hydrogen")
+        self.assertIn("openai:gpt-4.1-mini", calls)
+
+
+class TestVoiceWake(unittest.TestCase):
+    def test_autocorrect_and_parse_wake_command(self) -> None:
+        self.assertEqual(autocorrect_voice_text("hey cheif open youtbe"), "hey chief open youtube")
+
+        bare = parse_wake_command("chief")
+        self.assertTrue(bare.triggered)
+        self.assertTrue(bare.wake_only)
+        self.assertEqual(bare.command, "")
+
+        bare_hey = parse_wake_command("Hey Chief!")
+        self.assertTrue(bare_hey.triggered)
+        self.assertTrue(bare_hey.wake_only)
+
+        typo_cmd = parse_wake_command("cheif open youtbe")
+        self.assertTrue(typo_cmd.triggered)
+        self.assertFalse(typo_cmd.wake_only)
+        self.assertEqual(typo_cmd.command, "open youtube")
+
+        hey_cmd = parse_wake_command("Hey Chief, play music")
+        self.assertTrue(hey_cmd.triggered)
+        self.assertEqual(hey_cmd.command, "play music")
+
+        chef_cmd = parse_wake_command("chef scroll down")
+        self.assertTrue(chef_cmd.triggered)
+        self.assertEqual(chef_cmd.command, "scroll down")
+
+        chatter = parse_wake_command("let us have lunch later")
+        self.assertFalse(chatter.triggered)
+
+    def test_wake_listener_state_machine(self) -> None:
+        listener = ChiefWakeListener(tts=ChiefTTS(enabled=False), arm_window_s=8.0)
+
+        # Random chatter ignored.
+        self.assertEqual(listener.process_transcript("nice weather today", now=10.0), ("ignore", ""))
+
+        # Bare wake arms follow-up window.
+        ev, ack = listener.process_transcript("Chief", now=20.0)
+        self.assertEqual(ev, "wake_ack")
+        self.assertIn("listening", ack.lower())
+
+        # Follow-up utterance inside 8s executes directly without repeating wake word.
+        ev2, cmd2 = listener.process_transcript("open spotify", now=24.0)
+        self.assertEqual((ev2, cmd2), ("command", "open spotify"))
+
+        # Subsequent chatter after disarm is ignored again.
+        self.assertEqual(listener.process_transcript("open notepad", now=25.0), ("ignore", ""))
+
+        # Expired arm window ignores follow-up.
+        listener.process_transcript("Hey Chief", now=100.0)
+        self.assertEqual(listener.process_transcript("scroll down", now=115.0), ("ignore", ""))
+
+        # One-shot wake + command.
+        self.assertEqual(
+            listener.process_transcript("Hey Chief play music", now=200.0),
+            ("command", "play music"),
+        )
+
+        # Voice emergency stop.
+        self.assertEqual(listener.process_transcript("chief stop", now=210.0), ("stop", ""))
+
+    def test_transcribe_wav_openai_multipart_and_redaction(self) -> None:
+        import io
+        import json
+        import urllib.error
+
+        class _FakeResp:
+            def __init__(self, body: bytes) -> None:
+                self._buf = io.BytesIO(body)
+
+            def read(self) -> bytes:
+                return self._buf.read()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        captured: list[tuple[str, bytes]] = []
+
+        def ok_opener(req, timeout=0):
+            captured.append((req.headers.get("Content-type", ""), req.data or b""))
+            return _FakeResp(json.dumps({"text": "Hey Chief open YouTube"}).encode("utf-8"))
+
+        txt = transcribe_wav_openai(
+            b"RIFFdemoWAVE",
+            api_key="sk-test-audio-key-123456",
+            opener=ok_opener,
+        )
+        self.assertEqual(txt, "Hey Chief open YouTube")
+        ctype, body = captured[0]
+        self.assertIn("multipart/form-data; boundary=", ctype)
+        self.assertIn(b"RIFFdemoWAVE", body)
+
+        secret = "sk-proj-fakeAudioSecret987654"
+
+        def err_opener(req, timeout=0):
+            raise urllib.error.HTTPError(
+                req.full_url,
+                401,
+                "Unauthorized",
+                {},
+                io.BytesIO(f"bad key {secret}".encode("utf-8")),
+            )
+
+        with self.assertRaises(RuntimeError) as ctx:
+            transcribe_wav_openai(b"RIFFdemo", api_key=secret, opener=err_opener)
+        self.assertNotIn(secret, str(ctx.exception))
+
+
+class TestFourPillarsAndPositionalPlay(unittest.TestCase):
+    def test_positional_songs_go_to_planner_and_named_songs_autoplay(self) -> None:
+        import io
+
+        router = FastRouter()
+        for phrase in (
+            "play the first song",
+            "play 2nd video",
+            "play the song at top right",
+            "play this song",
+            "open first link",
+        ):
+            self.assertTrue(has_positional_reference(phrase), phrase)
+            dec = router.route(phrase, frame_w=1920, frame_h=1080)
+            self.assertEqual(dec.kind, "planner", phrase)
+            self.assertEqual(dec.hint, POSITIONAL_HINT)
+            self.assertTrue(FastDecider.needs_planner(dec))
+
+        # High-frequency shortcuts still route with zero model calls.
+        dec_tab = router.route("new tab", frame_w=1920, frame_h=1080)
+        self.assertEqual(dec_tab.kind, "instant")
+        self.assertEqual(dec_tab.actions, [{"do": "key", "keys": ["ctrl", "t"]}])
+        self.assertFalse(FastDecider.needs_planner(dec_tab))
+
+        dec_mode = router.route("drive mode", frame_w=1920, frame_h=1080)
+        self.assertEqual((dec_mode.kind, dec_mode.mode), ("mode", "drive"))
+
+        # Direct YouTube watch?v=<id> autoplay resolution.
+        class _FakeResp:
+            def read(self) -> bytes:
+                return b'{"videoId":"dQw4w9WgXcQ"}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        watch = resolve_youtube_watch_url("kesariya", opener=lambda _req, timeout=0: _FakeResp())
+        self.assertEqual(watch, "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+        # Falls back cleanly when offline.
+        def _boom(_req, timeout=0):
+            raise OSError("offline")
+
+        fallback = resolve_youtube_watch_url("kesariya", opener=_boom)
+        self.assertEqual(fallback, "https://www.youtube.com/results?search_query=kesariya")
+
+    def test_streaming_incremental_parser_ndjson_and_array(self) -> None:
+        # NDJSON line-by-line emits immediately before stream ends.
+        p = IncrementalActionParser()
+        ev1 = p.feed('{"say":"Clicking first song"}\n{"do":"click","x":300,"y":2')
+        self.assertEqual(ev1, [{"say": "Clicking first song"}])
+        ev2 = p.feed('00}\n{"done":true}\n')
+        self.assertEqual(ev2, [{"do": "click", "x": 300, "y": 200}, {"done": True}])
+        self.assertEqual(p.flush(), [])
+
+        # Embedded JSON actions array emits each object as soon as it closes.
+        p2 = IncrementalActionParser()
+        a1 = p2.feed('{"say":"ok","actions":[{"do":"scroll","amount":-300},')
+        self.assertEqual(a1, [{"do": "scroll", "amount": -300}])
+        a2 = p2.feed('{"do":"click","x":100,"y":120}],"done":true}')
+        self.assertEqual(a2, [{"do": "click", "x": 100, "y": 120}])
+
+        # stream_plan_events fails over before first emitted event.
+        def fake_stream(model: str):
+            if model == "m1":
+                raise RuntimeError("503 UNAVAILABLE")
+            yield '{"do":"click","x":10,"y":20}\n'
+            yield '{"done":true}\n'
+
+        out = list(stream_plan_events(fake_stream, "m1", fallback_models=("m1", "m2")))
+        self.assertEqual(out[0], ({"do": "click", "x": 10, "y": 20}, "m2"))
+        self.assertEqual(out[1], ({"done": True}, "m2"))
+
+    def test_settled_screen_monitor_and_vision_cache(self) -> None:
+        f0 = Image.new("RGB", (320, 200), (10, 10, 10))
+        f1 = Image.new("RGB", (320, 200), (200, 200, 200))
+        seq = iter([f1, f1, f1, f1, f1, f1])
+        clock = [0.0]
+
+        def fake_sleep(dt: float) -> None:
+            clock[0] += dt
+
+        mon = SettledScreenMonitor(
+            capture_fn=lambda: next(seq, f1),
+            poll_hz=20.0,
+            settle_ms=100.0,
+            max_wait_ms=1000.0,
+        )
+        res = mon.wait_until_settled(f0, sleep_fn=fake_sleep, clock_fn=lambda: clock[0])
+        self.assertTrue(res.changed_from_before)
+        self.assertGreaterEqual(res.frames_checked, 2)
+        self.assertLessEqual(res.settled_in_ms, 250.0)
+
+        # VisionFrameCache omits unchanged image within 45s, resends after 45s or change.
+        cache = VisionFrameCache(ttl_s=45.0)
+        self.assertTrue(cache.should_send_image(f0, now=100.0)[0])
+        send_again, age = cache.should_send_image(f0.copy(), now=120.0)
+        self.assertFalse(send_again)
+        self.assertAlmostEqual(age, 20.0)
+        self.assertTrue(cache.should_send_image(f0.copy(), now=146.0)[0])
+        self.assertTrue(cache.should_send_image(f1, now=147.0)[0])
+
+    def test_verifier_and_settled_mcp_layer(self) -> None:
+        img_a = Image.new("RGB", (320, 200), (10, 10, 10))
+        img_b = Image.new("RGB", (320, 200), (220, 220, 220))
+        before = ScreenState(img_a, "YouTube", False, None, img_a.size)
+        after_same = ScreenState(img_a, "YouTube", False, None, img_a.size)
+        after_changed = ScreenState(img_b, "Song Playing - YouTube", True, (0, 0, 320, 200), img_b.size)
+
+        exp = default_expectation_for_action({"do": "click", "x": 300, "y": 250})
+        fail_res = verify_state(exp, before, after_same, action={"do": "click", "x": 300, "y": 250})
+        self.assertFalse(fail_res.ok)
+        self.assertIsNotNone(fail_res.adjusted_action)
+        self.assertEqual(fail_res.adjusted_action["y"], 262)
+
+        ok_res = verify_state(exp, before, after_changed, action={"do": "click", "x": 300, "y": 250})
+        self.assertTrue(ok_res.ok)
+
+        # SettledDesktopLayer stops batch on no visible change.
+        static_mon = SettledScreenMonitor(
+            capture_fn=lambda: img_a, poll_hz=20.0, settle_ms=50.0, max_wait_ms=100.0
+        )
+        layer = SettledDesktopLayer(monitor=static_mon, window_title_fn=lambda: "YouTube")
+        executed: list[dict] = []
+        outcome = layer.settled_act(
+            [{"do": "click", "x": 100, "y": 100}, {"do": "scroll", "amount": -300}],
+            execute_fn=lambda a: executed.append(a),
+            stop_on_no_change=True,
+            allow_one_retry=True,
+        )
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.completed_steps, 1)
+        self.assertEqual(len(executed), 2)  # original + 1 adjusted retry; 2nd step skipped!
+        self.assertEqual({t["name"] for t in MCP_TOOLS}, {"settled_observe", "settled_act", "settled_verify"})
 
     def test_mic_audio_watch(self) -> None:
         w = MicrophoneAudioWatch(warn_after_s=2.0, stop_after_s=12.0)

@@ -1,6 +1,7 @@
 """Freefall v0.3.x parity modules integrated into the Chief desktop assistant."""
 
 from .diagnostics import RotatingScrubbedLog, build_diagnostic_report
+from .dual_brain import POSITIONAL_HINT, FastDecider, FastRouter, RouteDecision
 from .executor_guards import (
     DANGEROUS_CHORDS,
     MODES,
@@ -9,7 +10,9 @@ from .executor_guards import (
     MicrophoneAudioWatch,
     check_key_chord,
     check_modifiers_for_typing,
+    has_positional_reference,
     release_all_inputs,
+    resolve_youtube_watch_url,
     route_instant_command,
 )
 from .frame_gate import FrameGate, FrameGateResult
@@ -19,10 +22,19 @@ from .model_resilience import (
     DEFAULT_FALLBACK_MODELS,
     DEFAULT_IMAGE_FALLBACK_MODELS,
     build_model_chain,
+    build_provider_model_chain,
     generate_with_fallback,
     is_model_not_found_error,
     is_transient_model_error,
     is_zero_quota_error,
+)
+from .openai_client import (
+    DEFAULT_OPENAI_MODELS,
+    build_openai_payload,
+    call_openai_json,
+    get_env_key,
+    is_openai_model,
+    strip_openai_prefix,
 )
 from .privacy_shield import (
     PASSWORD_MANAGER_KEYWORDS,
@@ -34,40 +46,103 @@ from .privacy_shield import (
     mask_rects_black,
     verify_private_frame,
 )
+from .settled_mcp import MCP_TOOLS, BatchedActionOutcome, SettledDesktopLayer
+from .settled_screen import (
+    SettledResult,
+    SettledScreenMonitor,
+    VisionFrameCache,
+    fast_capture_screen,
+)
+from .streaming_planner import (
+    IncrementalActionParser,
+    stream_gemini_chunks,
+    stream_openai_chunks,
+    stream_plan_events,
+)
+from .verifier import (
+    ScreenState,
+    VerificationResult,
+    default_expectation_for_action,
+    verify_state,
+)
+from .voice_wake import (
+    ChiefTTS,
+    ChiefWakeListener,
+    WakeParseResult,
+    autocorrect_voice_text,
+    parse_wake_command,
+    record_vad_utterance,
+    transcribe_wav_openai,
+)
 
 __all__ = [
     "AnswerCardState",
     "AppNotesBridge",
+    "BatchedActionOutcome",
+    "ChiefTTS",
+    "ChiefWakeListener",
     "DANGEROUS_CHORDS",
     "DEFAULT_FALLBACK_MODELS",
     "DEFAULT_IMAGE_FALLBACK_MODELS",
+    "DEFAULT_OPENAI_MODELS",
+    "FastDecider",
+    "FastRouter",
     "FrameGate",
     "FrameGateResult",
     "HistoryStore",
+    "IncrementalActionParser",
+    "MCP_TOOLS",
     "MODES",
     "MemoryStore",
     "MicrophoneAudioWatch",
     "PASSWORD_MANAGER_KEYWORDS",
     "POINTER_TOLERANCES",
+    "POSITIONAL_HINT",
     "RotatingScrubbedLog",
+    "RouteDecision",
+    "ScreenState",
+    "SettledDesktopLayer",
+    "SettledResult",
+    "SettledScreenMonitor",
     "ShareConsentStore",
     "StepRecord",
     "StepTiming",
     "TaskRecord",
+    "VerificationResult",
+    "VisionFrameCache",
+    "WakeParseResult",
+    "autocorrect_voice_text",
     "build_diagnostic_report",
     "build_model_chain",
+    "build_openai_payload",
+    "build_provider_model_chain",
+    "call_openai_json",
     "check_key_chord",
     "check_modifiers_for_typing",
     "check_secure_field_action",
+    "default_expectation_for_action",
     "detect_password_manager_rects",
+    "fast_capture_screen",
     "generate_with_fallback",
+    "get_env_key",
+    "has_positional_reference",
     "is_model_not_found_error",
+    "is_openai_model",
     "is_point_inside_rects",
     "is_transient_model_error",
     "is_zero_quota_error",
     "mask_outside_app",
     "mask_rects_black",
+    "parse_wake_command",
+    "record_vad_utterance",
     "release_all_inputs",
+    "resolve_youtube_watch_url",
     "route_instant_command",
+    "stream_gemini_chunks",
+    "stream_openai_chunks",
+    "stream_plan_events",
+    "strip_openai_prefix",
+    "transcribe_wav_openai",
     "verify_private_frame",
+    "verify_state",
 ]
