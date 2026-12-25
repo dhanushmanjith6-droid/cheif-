@@ -15,22 +15,24 @@ jobs:
         with:
           python-version: "3.12"
 
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: "10.0.x"
-
-      - name: Install Python test dependencies
+      - name: Install Chief v2 dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pillow pyautogui pyperclip websockets google-genai
+          python -m pip install pillow mss pyautogui pyperclip websockets edge-tts sounddevice resvg-py
 
-      - name: Build native Windows WPF shell (ChiefShell.exe)
-        run: |
-          dotnet build app_win/ChiefShell.csproj -c Release --configfile app_win/NuGet.Config
-          .\app_win\bin\Release\net10.0-windows\ChiefShell.exe --self-test
-
-      - name: Compile-check and run offline test matrix
+      - name: Compile-check and run Chief v2 test suite
         env:
-          PYTHONPATH: src;.
+          PYTHONPATH: .;src
+          CHIEF_DATA_DIR: ${{ runner.temp }}\chief_ci_data
         run: |
+          python -m py_compile chief.py chief\__init__.py chief\__main__.py chief\cli.py chief\executor.py chief\providers.py chief\router.py chief\server.py chief\storage.py chief\ui.py chief\vision.py chief\voice.py tests\test_chief_v2.py
           python -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: CLI smoke verification (doctor, dry-run, replay)
+        env:
+          PYTHONPATH: .;src
+          CHIEF_DATA_DIR: ${{ runner.temp }}\chief_ci_data
+        run: |
+          python chief.py doctor --provider fake:demo
+          python chief.py run --dry-run --provider fake:demo --text "open notepad and write hello and open youtube and play a song"
+          python chief.py replay
