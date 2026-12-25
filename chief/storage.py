@@ -214,7 +214,17 @@ class HistoryStore:
         if do == "key":
             return f"key {'+'.join(str(k) for k in (action.get('keys') or []))}"
         if do in ("click", "double_click", "right_click"):
-            return f"{do} ({action.get('x', 0)}, {action.get('y', 0)})"
+            tgt = redact_secrets(str(action.get("_resolved_name") or action.get("target") or "").strip())
+            src = str(action.get("_resolved_source") or "").strip()
+            if "_resolved_px" in action and "_resolved_py" in action:
+                coords = f"({action['_resolved_px']}, {action['_resolved_py']}px)"
+            else:
+                coords = f"({action.get('x', 0)}, {action.get('y', 0)})"
+            if tgt and src:
+                return f"{do} '{tgt}' {coords} [{src}]"
+            if tgt:
+                return f"{do} '{tgt}' {coords}"
+            return f"{do} {coords}"
         if do == "scroll":
             return f"scroll {action.get('amount', 0)}"
         return redact_secrets(json.dumps(action, ensure_ascii=False))[:160]

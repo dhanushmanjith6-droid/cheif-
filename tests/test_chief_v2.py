@@ -589,6 +589,442 @@ class TestChiefV2(unittest.TestCase):
                 res = eng.execute(cmd, mode="dry-run", provider="fake:demo")
                 self.assertTrue(res.ok, f"Failed dry-run for: {cmd} -> {res.error}")
 
+    def test_15_v32_accuracy_defaults_uia_click_and_password_shield(self) -> None:
+        import inspect
+        from unittest.mock import patch
+
+        from chief.desktop import _DEFAULTS
+        from chief.executor import (
+            UIATarget,
+            is_password_uia_target,
+            resolve_click_action,
+        )
+        from chief.providers import _call_gemini, _encode_jpeg_b64
+
+        # 1) Verify accuracy & safety defaults (wake word required, 1600px/q85 screenshots)
+        self.assertFalse(_DEFAULTS["direct_commands"])
+        self.assertFalse(_DEFAULTS["hands_free"])
+        sig_enc = inspect.signature(_encode_jpeg_b64)
+        self.assertEqual(sig_enc.parameters["max_side"].default, 1600)
+        self.assertEqual(sig_enc.parameters["quality"].default, 85)
+        sig_gem = inspect.signature(_call_gemini)
+        self.assertEqual(sig_gem.parameters["image_max_side"].default, 1600)
+        self.assertEqual(sig_gem.parameters["image_quality"].default, 85)
+
+        # Ambient room chatter / TV ignored when wake-word default is active
+        default_wl = WakeListener(ChiefTTS(enabled=False))
+        self.assertEqual(default_wl.process_transcript("open youtube", now=10.0)[0], "ignore")
+        self.assertEqual(default_wl.process_transcript("increase brightness", now=11.0)[0], "ignore")
+        self.assertEqual(default_wl.process_transcript("Hey Chief, open notepad", now=12.0), ("command", "open notepad"))
+
+        # 2) Mock UI Automation backend for deterministic offline verification
+        class FakeUIA:
+            def __init__(self, *, target=None, at_point=None, focused=None) -> None:
+                self._target = target
+                self._at_point = at_point
+                self._focused = focused
+
+            def find_target(self, target_name: str, *, role: str = "", **_kw):
+                return self._target
+
+            def inspect_point(self, px: int, py: int):
+                return self._at_point
+
+            def inspect_focused(self):
+                return self._focused
+
+        # 3) UIA finds named button and clicks its EXACT centre (ignoring inaccurate fallback x,y)
+        save_btn = UIATarget(name="Save", control_type="ButtonControl", rect=(100, 200, 220, 260), is_password=False)
+        res_uia = resolve_click_action(
+            {"do": "click", "target": "Save", "role": "button", "x": 900, "y": 900},
+            sw=1920,
+            sh=1080,
+            uia_backend=FakeUIA(target=save_btn),
+        )
+        self.assertTrue(res_uia.allowed)
+        self.assertEqual((res_uia.px, res_uia.py), (160, 230))
+        self.assertEqual(res_uia.source, "uia")
+        self.assertEqual(res_uia.matched_name, "Save")
+
+        # 4) Fallback to screenshot coordinates when UIA finds no match
+        res_fb = resolve_click_action(
+            {"do": "click", "target": "CanvasItem", "x": 500, "y": 500},
+            sw=1920,
+            sh=1080,
+            uia_backend=FakeUIA(target=None, at_point=UIATarget("Document", "PaneControl", (0, 0, 1920, 1080))),
+        )
+        self.assertTrue(res_fb.allowed)
+        self.assertEqual(res_fb.source, "fallback")
+        self.assertEqual((res_fb.px, res_fb.py), (int(500 / 1000 * 1919), int(500 / 1000 * 1079)))
+
+        # 5) Password fields NEVER clicked — via IsPassword=True, EditControl heuristic, OR fallback point hit-test
+        pw_ctrl = UIATarget(name="Sign in password", control_type="EditControl", rect=(300, 400, 600, 440), is_password=True)
+        self.assertTrue(is_password_uia_target(pw_ctrl))
+        res_pw1 = resolve_click_action(
+            {"do": "click", "target": "Sign in password", "x": 400, "y": 400},
+            uia_backend=FakeUIA(target=pw_ctrl),
+        )
+        self.assertFalse(res_pw1.allowed)
+        self.assertEqual(res_pw1.source, "denied")
+        self.assertIn("password", res_pw1.reason.lower())
+
+        pw_heur = UIATarget(name="Enter Password", control_type="EditControl", rect=(300, 400, 600, 440), is_password=False)
+        self.assertTrue(is_password_uia_target(pw_heur))
+        res_pw2 = resolve_click_action(
+            {"do": "click", "x": 450, "y": 420},
+            uia_backend=FakeUIA(target=None, at_point=pw_heur),
+        )
+        self.assertFalse(res_pw2.allowed)
+        self.assertEqual(res_pw2.source, "denied")
+
+        # 6) Private One-App Mode still blocks UIA centres outside the allowed window bounds
+        res_priv_out = resolve_click_action(
+            {"do": "click", "target": "Save", "x": 500, "y": 500},
+            private_mode=True,
+            app_rects=[(500, 500, 1200, 900)],
+            uia_backend=FakeUIA(target=save_btn),
+        )
+        self.assertFalse(res_priv_out.allowed)
+        res_priv_in = resolve_click_action(
+            {"do": "click", "target": "Save", "x": 999, "y": 999},
+            private_mode=True,
+            app_rects=[(50, 100, 400, 400)],
+            uia_backend=FakeUIA(target=save_btn),
+        )
+        self.assertTrue(res_priv_in.allowed)
+        self.assertEqual((res_priv_in.px, res_priv_in.py), (160, 230))
+
+        # 7) ChiefEngine end-to-end: UIA click passes resolved centre, and focused password field blocks `type`
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            eng_pw = ChiefEngine(history=HistoryStore(base / "h1"), uia_backend=FakeUIA(focused=pw_ctrl))
+            r_type_denied = eng_pw.execute("write supersecret", mode="dry-run", provider="fake:demo")
+            self.assertFalse(r_type_denied.ok)
+            self.assertEqual(r_type_denied.status, "denied")
+            self.assertIn("password", r_type_denied.error.lower())
+
+            eng_ok = ChiefEngine(history=HistoryStore(base / "h2"), uia_backend=FakeUIA(target=save_btn))
+            injected: list[dict] = []
+
+            def _fake_stream(*_a, **_kw):
+                yield {"do": "click", "target": "Save", "role": "button", "x": 10, "y": 10}, "fake:demo"
+
+            with patch("chief.executor.stream_actions_with_failover", side_effect=_fake_stream), patch.object(
+                ChiefEngine, "_inject_action", side_effect=lambda act, **kw: injected.append(dict(act))
+            ), patch("chief.executor.wait_until_settled", return_value=(None, 5.0, True)):
+                r_click = eng_ok.execute("click the Save button on screen", mode="drive", provider="fake:demo")
+            self.assertTrue(r_click.ok)
+            self.assertEqual(len(injected), 1)
+            self.assertEqual((injected[0]["_resolved_px"], injected[0]["_resolved_py"]), (160, 230))
+            self.assertEqual(injected[0]["_resolved_source"], "uia")
+            self.assertIn("[uia]", r_click.steps[0].action_summary)
+
+    def test_16_v33_app_first_media_keys_and_uia_song_selection(self) -> None:
+        from unittest.mock import patch
+
+        from chief.executor import UIATarget, _score_uia_match, launch_app_detailed
+
+        # 1) Windows apps FIRST, Chrome/browser ONLY when not installed locally (or explicitly asked)
+        r_sp = route_step("open spotify")
+        self.assertEqual(r_sp.kind, "instant")
+        self.assertEqual(r_sp.actions[0]["name"], "spotify")  # NOT forced to https://open.spotify.com!
+        r_sp_web = route_step("open spotify in chrome")
+        self.assertEqual(r_sp_web.actions[0]["name"], "https://open.spotify.com")
+
+        with patch("chief.executor._find_existing_app_window", return_value=None), patch(
+            "chief.executor.find_uwp_appid", return_value="SpotifyAB.SpotifyMusic!Spotify"
+        ), patch(
+            "chief.executor.subprocess.Popen"
+        ) as mock_popen, patch("chief.executor._open_url_in_chrome_or_browser") as mock_web:
+            ok, src = launch_app_detailed("spotify")
+            self.assertTrue(ok)
+            self.assertEqual(src, "windows_app")
+            mock_popen.assert_called_once()
+            mock_web.assert_not_called()
+
+        with patch("chief.executor._find_existing_app_window", return_value=None), patch(
+            "chief.executor.find_uwp_appid", return_value=None
+        ), patch(
+            "chief.executor.find_start_menu_shortcut", return_value=None
+        ), patch("chief.executor.shutil.which", return_value=None), patch(
+            "chief.executor._open_url_in_chrome_or_browser", return_value=True
+        ) as mock_web2:
+            ok2, src2 = launch_app_detailed("netflix")
+            self.assertTrue(ok2)
+            self.assertEqual(src2, "web_fallback")
+            mock_web2.assert_called_once_with("https://www.netflix.com")
+
+        # 2) Global media controls (pause, resume, next, previous, forward, rewind) never fall through to chat
+        for phrase, expected in (
+            ("pause", "media_play_pause"),
+            ("pause the video", "media_play_pause"),
+            ("resume", "media_play_pause"),
+            ("next", "media_next"),
+            ("next video", "media_next"),
+            ("skip", "media_next"),
+            ("previous", "media_prev"),
+            ("previous video", "media_prev"),
+            ("fast forward", "media_forward"),
+            ("rewind", "media_rewind"),
+        ):
+            rr = route_step(phrase)
+            self.assertEqual(rr.kind, "local_reply", f"Failed media route for {phrase!r}")
+            self.assertEqual(rr.subject, expected)
+
+        # 3) Multi-word token-overlap UIA matching for song titles on YouTube/Spotify screens
+        yt_song = UIATarget(
+            name="Devara Part 1: Fear Song | NTR | Anirudh | Koratala Siva",
+            control_type="HyperlinkControl",
+            rect=(420, 300, 820, 360),
+            is_password=False,
+        )
+        self.assertGreaterEqual(_score_uia_match("devara fear song", yt_song), 70)
+        self.assertEqual(route_step("select Fear Song").kind, "uia_click")
+        self.assertEqual(route_step("play Naatu Naatu on my screen").kind, "uia_click")
+
+        # 4) Instant 0-LLM UIA direct select clicks exact centre; password field is STILL hard-denied!
+        class FakeUIA:
+            def __init__(self, target=None) -> None:
+                self._target = target
+
+            def find_target(self, target_name: str, *, role: str = "", **_kw):
+                return self._target
+
+            def inspect_point(self, px: int, py: int):
+                return None
+
+            def inspect_focused(self):
+                return None
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            eng = ChiefEngine(history=HistoryStore(base / "h1"), uia_backend=FakeUIA(yt_song))
+            clicks: list[dict] = []
+            with patch("chief.executor._clear_chief_hud_for_screen_action", return_value="YouTube - Google Chrome"), patch.object(
+                ChiefEngine, "_inject_action", side_effect=lambda act, **kw: clicks.append(dict(act))
+            ), patch("chief.executor.stream_actions_with_failover") as mock_llm:
+                res = eng.execute("select Fear Song", mode="drive", provider="fake:demo")
+            self.assertTrue(res.ok)
+            self.assertEqual(len(clicks), 1)
+            self.assertEqual((clicks[0]["_resolved_px"], clicks[0]["_resolved_py"]), (620, 330))
+            self.assertEqual(clicks[0]["_resolved_source"], "uia")
+            mock_llm.assert_not_called()  # Zero LLM lag!
+
+            # Password field refused on direct select
+            pw = UIATarget("Password", "EditControl", (100, 100, 300, 140), is_password=True)
+            eng_pw = ChiefEngine(history=HistoryStore(base / "h2"), uia_backend=FakeUIA(pw))
+            with patch("chief.executor._clear_chief_hud_for_screen_action", return_value="Login - Chrome"):
+                r_pw = eng_pw.execute("select Password", mode="drive", provider="fake:demo")
+            self.assertFalse(r_pw.ok)
+            self.assertEqual(r_pw.status, "denied")
+
+            # If UIA doesn't find item, cleanly falls back to Vision Planner (never clicks blind 500,500!)
+            eng_miss = ChiefEngine(history=HistoryStore(base / "h3"), uia_backend=FakeUIA(None))
+            fb_clicks: list[dict] = []
+
+            def _fb_stream(*_a, **_kw):
+                yield {"do": "click", "x": 250, "y": 400}, "fake:demo"
+
+            with patch("chief.executor._clear_chief_hud_for_screen_action", return_value="YouTube - Chrome"), patch(
+                "chief.executor.stream_actions_with_failover", side_effect=_fb_stream
+            ), patch.object(
+                ChiefEngine, "_inject_action", side_effect=lambda act, **kw: fb_clicks.append(dict(act))
+            ), patch("chief.executor.wait_until_settled", return_value=(None, 5.0, True)):
+                r_fb = eng_miss.execute("select UnlabeledThumbnail", mode="drive", provider="fake:demo")
+            self.assertTrue(r_fb.ok)
+            self.assertEqual(len(fb_clicks), 1)
+            self.assertEqual(fb_clicks[0]["_resolved_source"], "fallback")
+
+    def test_17_v33_single_tab_dedupe_organic_yt_and_fast_stt(self) -> None:
+        import io
+        from unittest.mock import patch
+        import numpy as np
+
+        from chief.desktop import ChiefDesktopApp, _open_existing_hud
+        from chief.executor import _open_url_in_chrome_or_browser, launch_app_detailed
+        from chief.router import resolve_youtube_watch_url
+
+        # 1) Organic YouTube resolution skips promoted/ad videoId slots and picks real videoRenderer result
+        fake_yt_html = (
+            '{"adSlotRenderer":{"promotedVideo":{"videoId":"AdRoblox123"}},'
+            '"contents":[{"videoRenderer":{"videoId":"RealSong456","title":{"runs":[{"text":"Telugu Love Songs"}]}}}]}'
+        ).encode("utf-8")
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def read(self):
+                return fake_yt_html
+
+        resolved = resolve_youtube_watch_url("telugu love song", opener=lambda _req, timeout=3.2: _FakeResp())
+        self.assertEqual(resolved, "https://www.youtube.com/watch?v=RealSong456")
+
+        # Typo + article normalization ("play the teluugu love song") + YouTube search reuse
+        r_love = route_step("play the teluugu love song", resolve_yt_autoplay=False)
+        self.assertEqual(r_love.kind, "instant")
+        self.assertEqual(r_love.actions[0]["song_query"], "telugu love song")
+        self.assertTrue(r_love.actions[0]["reuse_tab"])
+        r_yt_s = route_step("search telugu love songs on youtube", resolve_yt_autoplay=False)
+        self.assertEqual(r_yt_s.kind, "instant")
+        self.assertIn("youtube.com/results?search_query=telugu+love+songs", r_yt_s.actions[0]["name"])
+        self.assertTrue(r_yt_s.actions[0]["reuse_tab"])
+
+        # 2) Single-tab browser reuse: navigates existing Chrome/YouTube window instead of spawning Popen
+        with patch("chief.executor._find_browser_window", return_value=(99999, "YouTube - Google Chrome")), patch(
+            "chief.executor._navigate_in_browser_window", return_value=True
+        ) as mock_nav, patch("chief.executor.subprocess.Popen") as mock_popen:
+            ok_tab = _open_url_in_chrome_or_browser("https://www.youtube.com/watch?v=RealSong456", reuse_tab=True)
+            self.assertTrue(ok_tab)
+            mock_nav.assert_called_once_with(99999, "https://www.youtube.com/watch?v=RealSong456")
+            mock_popen.assert_not_called()
+
+        # 3) Duplicate app prevention: focuses already-open app window instead of launching a 2nd process
+        with patch("chief.executor._find_existing_app_window", return_value=77777), patch(
+            "chief.executor._force_focus_hwnd"
+        ) as mock_focus, patch("chief.executor.subprocess.Popen") as mock_popen2:
+            ok_dup, src_dup = launch_app_detailed("spotify")
+            self.assertTrue(ok_dup)
+            self.assertEqual(src_dup, "focused_existing")
+            mock_focus.assert_called_once_with(77777)
+            mock_popen2.assert_not_called()
+
+        # 4) Duplicate Chief HUD prevention: focuses existing Chief HUD window instead of spawning another Edge app
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            app = ChiefDesktopApp(port=0, settings_path=base / "desktop.json", history_dir=base / "hist")
+            try:
+                with patch("chief.desktop._focus_existing_chief_hud", return_value=True), patch(
+                    "chief.desktop.subprocess.Popen"
+                ) as mock_edge:
+                    app.open_hud()
+                    self.assertTrue(_open_existing_hud())
+                    mock_edge.assert_not_called()
+            finally:
+                app.shutdown()
+
+        # 5) Zero double-transcription fast path: already_ended short wake/command skips 2nd Whisper pass
+        dispatched: list[str] = []
+        wl = WakeListener(ChiefTTS(enabled=False), on_command=lambda c: dispatched.append(c))
+        short_frames = [np.zeros(1280, dtype=np.int16) for _ in range(12)]
+        with patch("chief.voice.transcribe_audio_array") as mock_stt:
+            wl._collect_and_dispatch(
+                None,
+                short_frames,
+                noise=100.0,
+                fast_heard="Hey Chief, open YouTube",
+                already_ended=True,
+                force_direct=False,
+            )
+            mock_stt.assert_not_called()
+        self.assertEqual(dispatched, ["open YouTube"])
+
+    def test_18_v34_file_explorer_search_dictation_accuracy_and_vision_failover(self) -> None:
+        from unittest.mock import patch
+        import numpy as np
+
+        from chief.executor import launch_app_detailed
+        from chief.pc_tools import find_local_file_or_folder, open_or_search_file_explorer
+        from chief.providers import is_quota_or_transient_error
+        from chief.vision import explain_screen
+
+        # 1) File & folder commands ALWAYS route to Windows File Explorer (never Google!)
+        self.assertEqual(route_step("open file").subject, "file_explorer")
+        self.assertEqual(route_step("open files").subject, "file_explorer")
+        self.assertEqual(route_step("open my files").subject, "file_explorer")
+        self.assertEqual(route_step("open Downloads").subject, "file_open")
+        self.assertEqual(route_step("open Downloads").hint, "downloads")
+        self.assertEqual(route_step("open file project report").subject, "file_open")
+        self.assertEqual(route_step("open file project report").hint, "project report")
+        self.assertEqual(route_step("open budget.xlsx").subject, "file_open")
+        self.assertEqual(route_step("find file resume").subject, "file_search")
+        self.assertEqual(route_step("search invoice in file explorer").subject, "file_search")
+
+        # 2) Local folder search + safe executable highlight + search-ms fallback (never browser!)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            docs = root / "Docs"
+            docs.mkdir()
+            pdf = docs / "Resume_2026.pdf"
+            pdf.write_text("pdf", encoding="utf-8")
+            exe = docs / "installer.exe"
+            exe.write_text("bin", encoding="utf-8")
+
+            found_pdf = find_local_file_or_folder("resume 2026", search_roots=(root,))
+            self.assertEqual(found_pdf, pdf)
+
+            # Safe document opens via os.startfile
+            with patch("chief.pc_tools.os.startfile", create=True) as mock_sf, patch("chief.pc_tools.subprocess.Popen") as mock_pop:
+                msg_doc = open_or_search_file_explorer("resume 2026", search_roots=(root,))
+                self.assertIn("Resume_2026.pdf", msg_doc)
+                if os.name == "nt":
+                    mock_sf.assert_called_once_with(str(pdf))
+                    mock_pop.assert_not_called()
+
+            # Unsafe .exe is NEVER auto-executed; only highlighted with explorer.exe /select,
+            with patch("chief.pc_tools.os.startfile", create=True) as mock_sf2, patch("chief.pc_tools.subprocess.Popen") as mock_pop2:
+                msg_exe = open_or_search_file_explorer("installer.exe", search_roots=(root,))
+                self.assertIn("safety review", msg_exe)
+                mock_sf2.assert_not_called()
+                if os.name == "nt":
+                    mock_pop2.assert_called_once_with(["explorer.exe", f"/select,{exe}"])
+
+            # Unmatched file falls back to Windows File Explorer search-ms: (NEVER Google!)
+            with patch("chief.pc_tools.os.startfile", create=True) as mock_sf3, patch(
+                "chief.executor._open_url_in_chrome_or_browser"
+            ) as mock_google:
+                msg_miss = open_or_search_file_explorer("nonexistent_xyz_doc", search_roots=(root,))
+                self.assertIn("File Explorer", msg_miss)
+                mock_google.assert_not_called()
+                if os.name == "nt":
+                    self.assertTrue(str(mock_sf3.call_args[0][0]).startswith("search-ms:query="))
+
+        # Planner fallback `launch_app_detailed("notes.txt")` also routes to File Explorer, not Google
+        with patch("chief.executor._find_existing_app_window", return_value=None), patch(
+            "chief.executor.find_uwp_appid", return_value=None
+        ), patch("chief.executor.find_start_menu_shortcut", return_value=None), patch(
+            "chief.executor.shutil.which", return_value=None
+        ), patch("chief.executor.open_or_search_file_explorer", return_value="ok") as mock_fe, patch(
+            "chief.executor._open_url_in_chrome_or_browser"
+        ) as mock_g2:
+            ok_f, src_f = launch_app_detailed("notes.txt")
+            self.assertTrue(ok_f)
+            self.assertEqual(src_f, "file_explorer")
+            mock_fe.assert_called_once_with("notes.txt")
+            mock_g2.assert_not_called()
+
+        # 3) Dictation spelling accuracy: "Type bee." strips Whisper period -> "bee" & runs full dictation pass
+        r_bee = route_step("Type bee.")
+        self.assertEqual(r_bee.kind, "instant")
+        self.assertEqual(r_bee.actions[0], {"do": "type", "text": "bee"})
+
+        typed_cmds: list[str] = []
+        wl = WakeListener(ChiefTTS(enabled=False), on_command=lambda c: typed_cmds.append(c))
+        short_frames = [np.zeros(1280, dtype=np.int16) for _ in range(12)]
+        with patch("chief.voice.transcribe_audio_array", return_value=("Hey Chief, type bee", True)) as mock_dict_stt:
+            wl._collect_and_dispatch(
+                None,
+                short_frames,
+                noise=100.0,
+                fast_heard="Hey Chief, type vw",
+                already_ended=True,
+                force_direct=False,
+            )
+            mock_dict_stt.assert_called_once()
+            self.assertTrue(mock_dict_stt.call_args.kwargs.get("dictation"))
+        self.assertEqual(typed_cmds, ["type bee"])
+
+        # 4) Screen vision uses sharp 1600px/q85 and fails over on HTTP 400/401/403
+        self.assertTrue(is_quota_or_transient_error(RuntimeError("HTTP 400: INVALID_ARGUMENT")))
+        self.assertTrue(is_quota_or_transient_error(RuntimeError("HTTP 403: PERMISSION_DENIED")))
+        with patch("chief.vision.call_with_failover", return_value=("Desktop visible.", "gemini:gemini-3.5-flash-lite")) as mock_cf:
+            explain_screen(Image.new("RGB", (800, 600), "#000000"))
+            self.assertEqual(mock_cf.call_args.kwargs["image_max_side"], 1600)
+            self.assertEqual(mock_cf.call_args.kwargs["image_quality"], 85)
+
 
 if __name__ == "__main__":
     unittest.main()

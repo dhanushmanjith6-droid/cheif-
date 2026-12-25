@@ -238,6 +238,6 @@ def explain_screen(
         image=shot,
         fast_mode=True,
         max_output_tokens=360,
-        image_max_side=1080,
-        image_quality=72,
+        image_max_side=1600,
+        image_quality=85,
     )

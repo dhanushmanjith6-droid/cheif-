@@ -730,7 +730,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
       populateSelect('set-mic', [['', 'Auto (Physical Mic)'], ...(st.catalog.mics || []).map((m) => [m, m])], cfg.mic || '');
     }
     document.getElementById('set-listening').checked = Boolean(cfg.listening);
-    document.getElementById('set-handsfree').checked = cfg.hands_free !== false;
+    document.getElementById('set-handsfree').checked = Boolean(cfg.hands_free);
     document.getElementById('set-direct').checked = Boolean(cfg.direct_commands);
     document.getElementById('set-speak').checked = cfg.speak !== false;
     document.getElementById('set-widget').checked = cfg.widget !== false;

@@ -269,7 +269,8 @@ def is_quota_or_transient_error(exc: BaseException) -> bool:
     return any(
         m in low
         for m in (
-            "429", "503", "500", "504", "404", "not found", "not_found",
+            "400", "401", "403", "404", "429", "500", "503", "504",
+            "not found", "not_found", "invalid_argument", "api_key_invalid", "permission_denied",
             "resource_exhausted", "insufficient_quota", "credit_balance_exhausted",
             "unavailable", "overloaded", "timed out", "timeout", "limit: 0",
         )
@@ -293,7 +294,7 @@ def build_failover_chain(preferred: str) -> list[str]:
     return out
 
 
-def _encode_jpeg_b64(img: Image.Image, max_side: int = 840, quality: int = 64) -> str:
+def _encode_jpeg_b64(img: Image.Image, max_side: int = 1600, quality: int = 85) -> str:
     copy = img.copy().convert("RGB")
     if max(copy.size) > max_side:
         copy.thumbnail((max_side, max_side), Image.Resampling.BILINEAR)
@@ -330,8 +331,8 @@ def _call_gemini(
     opener=None,
     fast_mode: bool = True,
     max_output_tokens: int = 1024,
-    image_max_side: int = 960,
-    image_quality: int = 68,
+    image_max_side: int = 1600,
+    image_quality: int = 85,
 ) -> str:
     if not key:
         raise ValueError("GEMINI_API_KEY is not set.")
@@ -372,7 +373,7 @@ def _stream_gemini_lines(
         return
     parts: list[dict[str, Any]] = [{"text": prompt}]
     if image is not None:
-        parts.append({"inlineData": {"mimeType": "image/jpeg", "data": _encode_jpeg_b64(image, max_side=840, quality=64)}})
+        parts.append({"inlineData": {"mimeType": "image/jpeg", "data": _encode_jpeg_b64(image, max_side=1600, quality=85)}})
     payload: dict[str, Any] = {
         "contents": [{"role": "user", "parts": parts}],
         "generationConfig": gemini_fast_generation_config(model, max_output_tokens=512, fast_mode=True),
@@ -469,8 +470,8 @@ def call_model(
     opener=None,
     fast_mode: bool = True,
     max_output_tokens: int = 1024,
-    image_max_side: int = 960,
-    image_quality: int = 68,
+    image_max_side: int = 1600,
+    image_quality: int = 85,
 ) -> str:
     """Call any configured Freefall provider via persistent keep-alive HTTP (zero SDK drift)."""
     vendor, model = normalize_spec(spec)
@@ -509,8 +510,8 @@ def call_with_failover(
     opener=None,
     fast_mode: bool = True,
     max_output_tokens: int = 1024,
-    image_max_side: int = 960,
-    image_quality: int = 68,
+    image_max_side: int = 1600,
+    image_quality: int = 85,
 ) -> tuple[str, str]:
     """Call `preferred` model and automatically fail over on 429/503/404 without hanging."""
     chain = build_failover_chain(preferred)

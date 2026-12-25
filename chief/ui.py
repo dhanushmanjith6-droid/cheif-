@@ -326,10 +326,10 @@ class ChiefApp:
             on_heard=lambda t: self.ui.put(("vstatus", f'Heard: "{t[:52]}"')),
             on_level=lambda r: self.ui.put(("vlevel", r)),
             on_error=lambda e: self.ui.put(("verr", e)),
-            direct_commands=True,
+            direct_commands=False,
         )
 
-        self.wake_btn = _pill_button(vbar, "🎙 Voice: Always ON", self.toggle_wake, bg=ACCENT_GREEN, hover="#16A34A", padx=10, pady=4)
+        self.wake_btn = _pill_button(vbar, '🎙 "Hey Chief" Only', self.toggle_wake, bg="#1D4ED8", hover=ACCENT_BLUE, padx=10, pady=4)
         self.wake_btn.pack(side="left", padx=(0, 6))
         self.speak_btn = _pill_button(vbar, "🔊 Speak: ON", self.toggle_speak, bg="#1D4ED8", hover=ACCENT_BLUE, padx=10, pady=4)
         self.speak_btn.pack(side="left", padx=(0, 8))
@@ -337,11 +337,11 @@ class ChiefApp:
 
         self.mic_dot = tk.Canvas(vbar, width=12, height=12, bg=BG_CARD, highlightthickness=0)
         self.mic_dot.pack(side="left", padx=(0, 6))
-        self._dot_id = self.mic_dot.create_oval(1, 1, 11, 11, fill="#22C55E", outline="")
+        self._dot_id = self.mic_dot.create_oval(1, 1, 11, 11, fill=ACCENT_SKY, outline="")
         self.meter = tk.Canvas(vbar, width=76, height=20, bg=BG_ROOT, highlightthickness=0)
         self.meter.pack(side="left", padx=(0, 10))
         self._bars = [self.meter.create_rectangle(i * 6 + 2, 9, i * 6 + 6, 11, fill=ACCENT_SKY, outline="") for i in range(12)]
-        self.vstatus_var = tk.StringVar(value='Listening directly (say "open whatsapp", "Hey Chief", etc.)')
+        self.vstatus_var = tk.StringVar(value='Listening for "Hey Chief"...')
         tk.Label(vbar, textvariable=self.vstatus_var, bg=BG_CARD, fg=FG_PRIMARY, font=("Segoe UI", 9)).pack(side="left", fill="x", expand=True)
 
         # ---- 3. Segmented 4-Tab Bar ----

@@ -51,30 +51,35 @@ _NOISE: list[float] = []
 _FW_LOCK = threading.Lock()
 _FW_MODEL: object | None = None
 _FW_FAILED = False
+_FW_WAKE_LOCK = threading.Lock()
+_FW_WAKE_MODEL: object | None = None
+_FW_WAKE_FAILED = False
 
 SR = 16000
 CHUNK = 1280  # 80 ms frames (Ultron exact cadence)
-ECHO_TAIL = 0.85
+ECHO_TAIL = 0.65
 
 _VIRTUAL_MIC_RE = re.compile(
     r"virtual|oculus|vad|stereo mix|sound mapper|hands-free|cable|voicemeeter|primary sound",
     re.I,
 )
 
-_STT_HOTWORDS = (
-    "Chief, Hey Chief, WhatsApp, Paint, Paint 3D, 3D Paint, Adobe, Adobe Express, Adobe Firefly, "
-    "Premiere Pro, Photoshop, After Effects, Clipchamp, YouTube, Telugu, Hindi, Spotify, "
-    "Gmail, Mail, Email, Notepad, Chrome, Edge, Discord, Telegram, VS Code, Settings, "
-    "Shin-chan, anime, cube, sphere, cylinder, pyramid, cone, torus, "
-    "weather, battery, reminder, remember, screenshot, brightness, volume, increase, decrease, mute, unmute, close, play song"
-)
+_STT_HOTWORDS = "Chief, Hey Chief, WhatsApp, Paint 3D, Spotify, YouTube, Telugu, Shin-chan"
 
 _STT_INITIAL_PROMPT = (
-    "Voice commands for Chief desktop assistant: Chief, Hey Chief, open WhatsApp, open Spotify, "
-    "play a song on YouTube, mail to alex@gmail.com about meeting, "
-    "increase brightness, decrease brightness, set brightness to 70, "
-    "increase volume, decrease volume, set volume to 50, mute, unmute, "
-    "open Paint 3D and draw a 3D cube, open Adobe Express, create anime, explain my screen."
+    "Clear English voice commands and dictation: Hey Chief, open File Explorer, open WhatsApp, "
+    "open Spotify, type bee, write hello world, search files, pause, mute."
+)
+
+_INSTANT_SAFE_FAST_CMDS: frozenset[str] = frozenset(
+    {
+        "pause", "resume", "mute", "unmute", "next", "previous", "next video", "previous video",
+        "volume up", "volume down", "increase volume", "decrease volume",
+        "increase brightness", "decrease brightness",
+        "open youtube", "open spotify", "open whatsapp", "open chrome", "open edge",
+        "open notepad", "open paint", "open paint 3d", "open calculator",
+        "open file explorer", "open files", "open file",
+    }
 )
 
 _POLITE_PREFIX_RE = re.compile(
@@ -245,9 +250,9 @@ def normalize_audio_gain(audio: np.ndarray) -> np.ndarray:
         return audio
     full = 1.0 if audio.dtype.kind == "f" else 32768.0
     level = peak / full
-    if level < 0.004 or level >= 0.28:
+    if level < 0.0018 or level >= 0.28:
         return audio
-    factor = min(0.28 / level, 24.0)
+    factor = min(0.28 / level, 36.0)
     return (audio.astype(np.float32) * factor).astype(audio.dtype)
 
 
@@ -431,10 +436,46 @@ def parse_wake(text: str) -> WakeParse:
 
 
 # ---------------------------------------------------------------------------
-# Faster-Whisper Lazy Loader (int8 CPU)
+# Faster-Whisper Lazy Loaders (Offline-First int8 CPU: zero network stall)
 # ---------------------------------------------------------------------------
+def _get_wake_whisper():
+    """Ultra-fast int8 `tiny.en` wake detector (offline-first, ~750ms) so startup never stalls."""
+    global _FW_WAKE_MODEL, _FW_WAKE_FAILED
+    if _FW_WAKE_FAILED:
+        return _get_faster_whisper()
+    if _FW_WAKE_MODEL is not None:
+        return _FW_WAKE_MODEL
+    with _FW_WAKE_LOCK:
+        if _FW_WAKE_MODEL is not None:
+            return _FW_WAKE_MODEL
+        if _FW_WAKE_FAILED:
+            return _get_faster_whisper()
+        os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+        try:
+            from faster_whisper import WhisperModel
+        except Exception:
+            _FW_WAKE_FAILED = True
+            return None
+        wake_name = os.getenv("CHIEF_WAKE_WHISPER_MODEL", "tiny.en").strip() or "tiny.en"
+        threads = max(2, min(6, os.cpu_count() or 4))
+        for local_only in (True, False):
+            try:
+                _FW_WAKE_MODEL = WhisperModel(
+                    wake_name,
+                    device="cpu",
+                    compute_type="int8",
+                    cpu_threads=threads,
+                    local_files_only=local_only,
+                )
+                return _FW_WAKE_MODEL
+            except Exception:
+                continue
+        _FW_WAKE_FAILED = True
+        return _get_faster_whisper()
+
+
 def _get_faster_whisper():
-    """Lazy-load cached int8 Whisper model (`tiny.en` default for <400ms zero-stall boot)."""
+    """Offline-first int8 Whisper command model (uses cached base.en/tiny.en instantly, no HF stall)."""
     global _FW_MODEL, _FW_FAILED
     if _FW_FAILED:
         return None
@@ -451,15 +492,40 @@ def _get_faster_whisper():
         except Exception:
             _FW_FAILED = True
             return None
-        env_model = os.getenv("CHIEF_WHISPER_MODEL", "tiny.en").strip() or "tiny.en"
-        candidates: list[str] = [env_model]
-        for fb in ("tiny.en", "base.en", "base"):
-            if fb not in candidates:
-                candidates.append(fb)
+        env_model = os.getenv("CHIEF_WHISPER_MODEL", "").strip()
+        candidates: list[str] = []
+        # Prefer high-accuracy cached small.en / base.en for command spelling before falling back to tiny.en
+        for name in (env_model, "small.en", "base.en", "tiny.en", "base"):
+            if name and name not in candidates:
+                candidates.append(name)
         threads = max(2, min(6, os.cpu_count() or 4))
+        wake_name = os.getenv("CHIEF_WAKE_WHISPER_MODEL", "tiny.en").strip() or "tiny.en"
+        # Pass 1: Always prefer an already-cached local model (0ms network overhead, never hangs on HF Hub)
+        for model_name in candidates:
+            if model_name == wake_name and _FW_WAKE_MODEL is not None:
+                _FW_MODEL = _FW_WAKE_MODEL
+                return _FW_MODEL
+            try:
+                _FW_MODEL = WhisperModel(
+                    model_name,
+                    device="cpu",
+                    compute_type="int8",
+                    cpu_threads=threads,
+                    local_files_only=True,
+                )
+                return _FW_MODEL
+            except Exception:
+                continue
+        # Pass 2: Only hit HuggingFace network if ZERO models are cached locally
         for model_name in candidates:
             try:
-                _FW_MODEL = WhisperModel(model_name, device="cpu", compute_type="int8", cpu_threads=threads)
+                _FW_MODEL = WhisperModel(
+                    model_name,
+                    device="cpu",
+                    compute_type="int8",
+                    cpu_threads=threads,
+                    local_files_only=False,
+                )
                 return _FW_MODEL
             except Exception:
                 continue
@@ -468,8 +534,12 @@ def _get_faster_whisper():
 
 
 def prewarm_stt() -> None:
-    """Warm local faster-whisper model in background so first voice command transcribes immediately."""
-    threading.Thread(target=_get_faster_whisper, daemon=True, name="chief-stt-prewarm").start()
+    """Warm both fast wake (`tiny.en`) and command (`base.en`) faster-whisper models in background."""
+    def _warm() -> None:
+        _get_wake_whisper()
+        _get_faster_whisper()
+
+    threading.Thread(target=_warm, daemon=True, name="chief-stt-prewarm").start()
 
 
 # ---------------------------------------------------------------------------
@@ -905,11 +975,12 @@ def transcribe_audio_array(
     audio: np.ndarray,
     *,
     language: str = "en",
-    beam_size: int = 5,
+    beam_size: int = 2,
     fast_wake: bool = False,
+    dictation: bool = False,
 ) -> tuple[str, bool]:
     """Transcribe a 16 kHz float32 numpy array directly using Ultron's gain + tail pad."""
-    model = _get_faster_whisper()
+    model = _get_wake_whisper() if fast_wake else _get_faster_whisper()
     if model is None:
         return "", False
     try:
@@ -930,7 +1001,7 @@ def transcribe_audio_array(
                 arr,
                 language=lang_arg,
                 beam_size=1,
-                hotwords=_STT_HOTWORDS,
+                hotwords="Chief, Hey Chief",
                 initial_prompt="Chief, hey Chief.",
                 without_timestamps=True,
                 condition_on_previous_text=False,
@@ -943,16 +1014,19 @@ def transcribe_audio_array(
                 return "", True
             return txt, True
 
+        prompt_arg = "Transcribe exact spoken English words and spelling clearly." if dictation else _STT_INITIAL_PROMPT
+        hw_arg = None if dictation else _STT_HOTWORDS
         segs, _ = model.transcribe(
             arr,
             language=lang_arg,
-            beam_size=max(1, int(beam_size)),
+            beam_size=max(2 if dictation else 1, int(beam_size)),
             temperature=0.0,
+            without_timestamps=True,
             condition_on_previous_text=False,
-            initial_prompt=_STT_INITIAL_PROMPT,
-            hotwords=_STT_HOTWORDS,
+            initial_prompt=prompt_arg,
+            hotwords=hw_arg,
             vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 350, "speech_pad_ms": 200},
+            vad_parameters={"min_silence_duration_ms": 300, "speech_pad_ms": 180},
         )
         parts: list[str] = []
         for seg in segs:
@@ -971,7 +1045,7 @@ def transcribe_audio_array(
         return "", False
 
 
-def transcribe_faster_whisper(wav_bytes: bytes, *, language: str = "en", beam_size: int = 5) -> tuple[str, bool]:
+def transcribe_faster_whisper(wav_bytes: bytes, *, language: str = "en", beam_size: int = 2) -> tuple[str, bool]:
     """Decode WAV bytes and transcribe via local int8 faster-whisper with Ultron gain boost."""
     try:
         with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
@@ -1105,7 +1179,7 @@ def transcribe_windows_offline(wav_bytes: bytes, min_confidence: float = 0.55) -
 
 def transcribe_wav(wav_bytes: bytes, *, language: str = "en", local_only: bool = False) -> str:
     if not language or language.lower().startswith("en") or local_only:
-        txt, handled = transcribe_faster_whisper(wav_bytes, language=language, beam_size=5)
+        txt, handled = transcribe_faster_whisper(wav_bytes, language=language, beam_size=2)
         if txt:
             return txt
         if handled:
@@ -1149,7 +1223,7 @@ class WakeListener:
         on_error: Callable[[str], None] | None = None,
         arm_window_s: float = 10.0,
         follow_up_s: float = 8.0,
-        pause_s: float = 0.72,
+        pause_s: float = 0.55,
         echo_guard_s: float = ECHO_TAIL,
         rms_threshold: float = 240.0,
         direct_commands: bool = False,
@@ -1299,7 +1373,7 @@ class WakeListener:
         already_ended: bool = False,
         force_direct: bool = False,
     ) -> None:
-        """Finish collecting the utterance after wake/follow trigger, transcribe once with beam=5, dispatch."""
+        """Finish collecting the utterance after wake/follow trigger, transcribe fast (beam=2), dispatch."""
         if not already_ended:
             start = last_voice = time.monotonic()
             voiced = bool(frames)
@@ -1319,11 +1393,30 @@ class WakeListener:
                 if not voiced and (time.monotonic() - start) > 4.5:
                     break
 
-        audio = np.concatenate(frames).astype(np.float32) / 32768.0
         self._emit_state("thinking")
-        txt, _ = transcribe_audio_array(audio, beam_size=5, fast_wake=False)
-        if not txt:
+        # Fast-path: skip the 2nd Whisper pass ONLY for wake-only ("Hey Chief") or exact instant commands
+        # in _INSTANT_SAFE_FAST_CMDS. Always run the accurate command model (`small.en`) for typing/dictation/files/songs!
+        txt = ""
+        skip_second = False
+        if already_ended and fast_heard:
+            wp_fast = parse_wake(fast_heard)
+            fast_clean = fast_heard.lower().strip(" \t\r\n,.!?;:")
+            if wp_fast.wake_only:
+                skip_second = True
+            elif not force_direct and wp_fast.triggered and wp_fast.command.lower().strip(" .!?") in _INSTANT_SAFE_FAST_CMDS:
+                skip_second = True
+            elif not force_direct and self.direct_commands and fast_clean in _INSTANT_SAFE_FAST_CMDS:
+                skip_second = True
+
+        if skip_second:
             txt = fast_heard
+        else:
+            audio = np.concatenate(frames).astype(np.float32) / 32768.0
+            fh_low = (fast_heard or "").lower()
+            is_dict = bool(re.search(r"\b(?:type|write|spell)\b", fh_low))
+            txt, _ = transcribe_audio_array(audio, beam_size=2 if is_dict else 1, fast_wake=False, dictation=is_dict)
+            if not txt:
+                txt = fast_heard
         txt = normalize_command_text(txt)
         if not txt:
             if fast_heard and _is_wake_text(fast_heard):
@@ -1390,6 +1483,7 @@ class WakeListener:
             import sounddevice as sd
 
             try:
+                _get_wake_whisper()
                 _get_faster_whisper()
                 while self._running and not self._stop_ev.is_set():
                     if self._ptt_ev.is_set():
@@ -1474,8 +1568,8 @@ class WakeListener:
             elif loud:
                 frames = [chunk]
                 quiet = 0
-                # Up to 1.6s or until 0.48s of silence for fast wake / direct burst check
-                while len(frames) < 20 and quiet < 6 and not self._stop_ev.is_set() and not self._restart_ev.is_set():
+                # Up to 1.6s or until 0.40s of silence for fast wake / direct burst check
+                while len(frames) < 20 and quiet < 5 and not self._stop_ev.is_set() and not self._restart_ev.is_set():
                     c = stream.read(CHUNK)[0][:, 0]
                     frames.append(c)
                     lv = float(np.sqrt(np.mean(c.astype(np.float32) ** 2)))
@@ -1512,7 +1606,7 @@ class WakeListener:
                         all_frames,
                         noise,
                         fast_heard=fast_norm,
-                        already_ended=(quiet >= 6),
+                        already_ended=(quiet >= 5),
                         force_direct=False,
                     )
             else:

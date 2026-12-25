@@ -33,7 +33,14 @@ import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 from . import CHIEF_VERSION
-from .executor import ChiefEngine, open_in_adobe, paste_image_into_paint, paste_image_into_paint3d
+from .executor import (
+    ChiefEngine,
+    _force_focus_hwnd,
+    _is_chief_window_title,
+    open_in_adobe,
+    paste_image_into_paint,
+    paste_image_into_paint3d,
+)
 from .hud_html import HUD_HTML
 from .pc_tools import get_system_stats, prewarm_app_index
 from .providers import PROVIDER_MODELS, prewarm_connections, select_best_model
@@ -49,16 +56,17 @@ SETTINGS_PATH = DATA_DIR / "desktop.json"
 _DEFAULTS: dict[str, Any] = {
     "accent": "ultron",
     "listening": True,
-    "direct_commands": True,
-    "hands_free": True,
+    "direct_commands": False,
+    "hands_free": False,
     "speak": True,
     "widget": True,
     "mode": "drive",
     "model": "",
     "voice": "Indian Male (Prabhat)",
     "mic": "",
-    "pause_s": 0.65,
+    "pause_s": 0.55,
     "follow_up_s": 8.0,
+    "rms_threshold": 240.0,
     "widget_pos": None,
 }
 
@@ -579,6 +587,8 @@ class ChiefDesktopApp:
         self.done = False
         self.busy = False
         self._lock = threading.Lock()
+        self._hud_launch_lock = threading.Lock()
+        self._last_hud_launch_ts = 0.0
         self._last_broadcast = 0.0
         self._transcript: list[dict[str, str]] = [
             {"role": "chief", "text": 'Systems online, sir. Say "Chief" or any command directly, or type below.'}
@@ -604,8 +614,9 @@ class ChiefDesktopApp:
             on_error=lambda e: self.append_log("system", f"Mic error: {e}"),
             follow_up_s=float(self.settings.get("follow_up_s", 8.0)),
             pause_s=float(self.settings.get("pause_s", 0.65)),
-            direct_commands=bool(self.settings.get("direct_commands", True)),
-            hands_free=bool(self.settings.get("hands_free", True)),
+            rms_threshold=float(self.settings.get("rms_threshold", 240.0)),
+            direct_commands=bool(self.settings.get("direct_commands", False)),
+            hands_free=bool(self.settings.get("hands_free", False)),
             mic_name=str(self.settings.get("mic", "")),
         )
         self.server = ChiefHUDServer(self, port=port)
@@ -720,6 +731,11 @@ class ChiefDesktopApp:
         if "pause_s" in patch:
             try:
                 self.ears.pause_s = max(0.35, min(2.5, float(self.settings["pause_s"])))
+            except Exception:
+                pass
+        if "rms_threshold" in patch:
+            try:
+                self.ears.rms_threshold = max(20.0, min(1200.0, float(self.settings["rms_threshold"])))
             except Exception:
                 pass
         if "mic" in patch and self.settings.get("mic", "") != old_mic:
@@ -843,10 +859,19 @@ class ChiefDesktopApp:
         threading.Thread(target=_worker, daemon=True, name=f"chief-cmd-{source}").start()
 
     def open_hud(self) -> None:
-        """Open Chief's Ultron Crimson Holographic HUD in a frameless Edge app window."""
+        """Focus existing Chief HUD window if already open; otherwise open ONE frameless Edge app window."""
+        if _focus_existing_chief_hud():
+            return
+        now = time.monotonic()
+        with self._hud_launch_lock:
+            if (now - self._last_hud_launch_ts) < 1.8:
+                return
+            self._last_hud_launch_ts = now
         url = self.server.hud_url
 
         def _launch() -> None:
+            if _focus_existing_chief_hud():
+                return
             if EDGE_PATH is not None:
                 try:
                     subprocess.Popen(
@@ -861,10 +886,13 @@ class ChiefDesktopApp:
         threading.Thread(target=_launch, daemon=True, name="chief-open-hud").start()
 
     def _background_poll(self) -> None:
-        """Refresh PC telemetry + speak due reminders aloud every few seconds."""
+        """Refresh PC telemetry (~8s) + speak due reminders (~4s) with low idle CPU usage."""
+        tick = 0
         while not self.done:
             try:
-                self._telemetry = get_system_stats()
+                if tick % 2 == 0:
+                    self._telemetry = get_system_stats()
+                tick += 1
                 due = self.engine.reminders.pop_due()
                 for r in due:
                     msg = f"Reminder, sir: {r['text']}."
@@ -983,12 +1011,12 @@ class ChiefDesktopApp:
             Item(
                 "Hands-Free Mode (do anything I say)",
                 self._make_toggle_action("hands_free"),
-                checked=lambda _item: bool(self.settings.get("hands_free", True)),
+                checked=lambda _item: bool(self.settings.get("hands_free", False)),
             ),
             Item(
                 "Direct Commands (no wake word needed)",
                 self._make_toggle_action("direct_commands"),
-                checked=lambda _item: bool(self.settings.get("direct_commands", True)),
+                checked=lambda _item: bool(self.settings.get("direct_commands", False)),
             ),
             Item(
                 "Spoken Replies (TTS)",
@@ -1056,8 +1084,46 @@ class ChiefDesktopApp:
         return 0
 
 
+def _focus_existing_chief_hud() -> bool:
+    """Find and restore/focus an already-open Chief Edge/Chrome HUD window (prevents duplicate Chief tabs/windows)."""
+    if os.name != "nt":
+        return False
+    u32 = ctypes.windll.user32
+    found: list[int] = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def _cb(hwnd, _lp):
+        if not u32.IsWindowVisible(hwnd):
+            return True
+        n = u32.GetWindowTextLengthW(hwnd)
+        if n <= 0:
+            return True
+        tbuf = ctypes.create_unicode_buffer(n + 1)
+        u32.GetWindowTextW(hwnd, tbuf, n + 1)
+        title = tbuf.value.strip()
+        if not _is_chief_window_title(title):
+            return True
+        cbuf = ctypes.create_unicode_buffer(64)
+        u32.GetClassNameW(hwnd, cbuf, 64)
+        if cbuf.value == "Chrome_WidgetWin_1":
+            found.append(int(hwnd))
+            return False
+        return True
+
+    try:
+        u32.EnumWindows(_cb, 0)
+        if found:
+            _force_focus_hwnd(found[0])
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def _open_existing_hud() -> bool:
-    """If Chief is already running on localhost 8765..8776, open its Holographic HUD window."""
+    """If Chief is already running on localhost 8765..8776, focus its existing HUD window (never duplicate it)."""
+    if _focus_existing_chief_hud():
+        return True
     import httpx
 
     for port in range(8765, 8777):

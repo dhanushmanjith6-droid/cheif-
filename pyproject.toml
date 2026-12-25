@@ -77,8 +77,8 @@ dependencies = [
 [project.optional-dependencies]
 # Live microphone input. Not needed for --voice-file.
 voice = ["sounddevice==0.5.6"]
-# Chief v3.0 Ultron-aligned Windows companion extras.
-chief = ["sounddevice==0.5.6", "edge-tts==7.4.2", "resvg-py==0.6.0", "faster-whisper==1.2.1", "psutil==7.2.2", "pystray==0.19.5", "pyautogui", "pyperclip"]
+# Chief v3.2 Ultron-aligned Windows companion extras (with Windows UI Automation target clicking).
+chief = ["sounddevice==0.5.6", "edge-tts==7.4.2", "resvg-py==0.6.0", "faster-whisper==1.2.1", "psutil==7.2.2", "pystray==0.19.5", "uiautomation==2.0.29", "pyautogui", "pyperclip"]
 # On-device speech-to-text (audio/local_speech.py), about 121 MB. Not in the
 # default dependencies: Freefall.dmg's brain ships with these pins (hashed in
 # scripts/brain-lock.txt) and install.sh adds them on Python 3.12 or 3.13.

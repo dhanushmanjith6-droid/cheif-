@@ -39,7 +39,7 @@ _TYPO_FIXES: tuple[tuple[str, str], ...] = (
     (r"\b(?:ani\s+may|animes)\b", "anime"),
     # Indian language / music mishearings
     (r"\bjagant\s+song\b", "telugu song"),
-    (r"\b(?:telgu|telegu)\b", "telugu"),
+    (r"\b(?:tel+u+g+u+|telgu|telegu)\b", "telugu"),
     (r"\b(?:goggle|gogle)\b", "google"),
     (r"\b(?:gmial|gmal|gamil)\b", "gmail"),
     (r"\bskroll\b", "scroll"),
@@ -47,11 +47,10 @@ _TYPO_FIXES: tuple[tuple[str, str], ...] = (
     (r"\b(?:shin\s+chan|shinchan|sin\s+chan)\b", "Shin-chan"),
 )
 
-_KNOWN_SITES: dict[str, str] = {
-    "youtube": "https://www.youtube.com",
+# Explicit web-only sites (installed desktop/Store apps like Spotify, WhatsApp, YouTube PWA are checked FIRST in launch_app)
+_WEB_ONLY_SITES: dict[str, str] = {
     "youtube music": "https://music.youtube.com",
     "yt music": "https://music.youtube.com",
-    "spotify": "https://open.spotify.com",
     "gmail": "https://mail.google.com",
     "google": "https://www.google.com",
     "github": "https://github.com",
@@ -61,6 +60,7 @@ _KNOWN_SITES: dict[str, str] = {
     "adobe podcast": "https://podcast.adobe.com",
     "photoshop web": "https://photoshop.adobe.com",
 }
+_KNOWN_SITES = _WEB_ONLY_SITES
 
 _KNOWN_APPS: frozenset[str] = frozenset(
     {
@@ -188,6 +188,32 @@ _VOL_DOWN_RE = re.compile(
 )
 _MUTE_RE = re.compile(r"^mute(?:\s+(?:the\s+)?(?:volume|sound|audio|pc|system|speakers?))?$", re.I)
 _UNMUTE_RE = re.compile(r"^unmute(?:\s+(?:the\s+)?(?:volume|sound|audio|pc|system|speakers?))?$", re.I)
+_MEDIA_PLAY_PAUSE_RE = re.compile(
+    r"^(?:pause|unpause|resume|play\s*/?\s*pause|continue)(?:\s+(?:the\s+|this\s+)?(?:video|song|music|track|audio|playback|playing|it))?$",
+    re.I,
+)
+_MEDIA_NEXT_RE = re.compile(
+    r"^(?:(?:play\s+|go\s+to\s+)?next(?:\s+(?:video|song|track|one))?|skip(?:\s+(?:this|the)?\s*(?:video|song|track|one))?)$",
+    re.I,
+)
+_MEDIA_PREV_RE = re.compile(
+    r"^(?:(?:play\s+|go\s+to\s+)?(?:previous|prev)(?:\s+(?:video|song|track|one))?|last\s+(?:video|song|track))$",
+    re.I,
+)
+_MEDIA_FWD_RE = re.compile(r"^(?:fast\s+forward|forward|skip\s+forward|seek\s+forward)(?:\s+\d+\s*(?:s|sec|seconds?))?$", re.I)
+_MEDIA_REW_RE = re.compile(r"^(?:rewind|skip\s+back(?:ward)?|seek\s+back(?:ward)?|go\s+back\s+\d+\s*(?:s|sec|seconds?))$", re.I)
+_UIA_SELECT_RE = re.compile(
+    r"^(?:select|choose|pick|tap|click(?:\s+on)?)\s+(?:the\s+)?(.+?)$",
+    re.I,
+)
+_PLAY_ON_SCREEN_RE = re.compile(
+    r"^(?:play|open|watch|select)\s+(?:the\s+)?(?:song\s+|video\s+)?(.+?)\s+(?:on\s+(?:my\s+)?screen|from\s+(?:my\s+)?screen|shown\s+on\s+screen)$",
+    re.I,
+)
+_PURE_ORDINAL_RE = re.compile(
+    r"^(?:the\s+)?(?:first|second|third|fourth|fifth|1st|2nd|3rd|4th|5th|last|top|bottom|left|right|next|previous)\b",
+    re.I,
+)
 _MAIL_RE = re.compile(
     r"^(?:(?:send|write|compose|draft)\s+(?:an?\s+)?(?:e-?mail|mail|gmail)\b.*|(?:mail|email)\s+to\s+.+)$",
     re.I,
@@ -230,6 +256,32 @@ _IMPLICIT_PAIR_RE = re.compile(
     re.I,
 )
 
+_ORGANIC_VIDEO_ID_RE = re.compile(r'"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"')
+_LOCAL_FILE_EXT_RE = re.compile(
+    r"^.+?\.(?:pdf|txt|md|doc|docx|xls|xlsx|csv|ppt|pptx|png|jpg|jpeg|gif|webp|svg|mp3|wav|mp4|mkv|avi|zip|rar|7z|py|js|ts|json|yaml|yml|html|css|log)$",
+    re.I,
+)
+_KNOWN_WIN_FOLDERS: frozenset[str] = frozenset(
+    {
+        "downloads", "download", "documents", "docs", "desktop", "pictures", "photos",
+        "videos", "movies", "music", "onedrive", "c drive", "local disk c", "d drive", "local disk d",
+    }
+)
+_FILE_EXPLORER_GENERIC_RE = re.compile(
+    r"^(?:open|launch|show|go\s+to)\s+(?:my\s+|the\s+)?(?:files?|folders?|documents?|file\s+explorer|windows\s+explorer|explorer|this\s+pc|my\s+computer)$",
+    re.I,
+)
+_FILE_OPEN_RE = re.compile(
+    r"^(?:open|launch|show)\s+(?:my\s+|the\s+)?(?:(?:file|folder|document|directory)\s+(?:named\s+|called\s+)?(.+?)|(.+?)\s+(?:file|folder|document|directory))(?:\s+in\s+(?:file\s+)?explorer)?$",
+    re.I,
+)
+_FILE_SEARCH_RE = re.compile(
+    r"^(?:(?:find|locate|search(?:\s+for)?)\s+(?:my\s+|the\s+)?(?:file|folder|document|files)\s+(?:named\s+|called\s+)?(.+?)|"
+    r"(?:find|locate|search(?:\s+for)?)\s+(.+?)\s+in\s+(?:my\s+)?(?:files|folders|documents|(?:file\s+|windows\s+)?explorer)|"
+    r"search\s+(?:in\s+)?(?:file\s+|windows\s+)?explorer\s+(?:for\s+)?(.+?))$",
+    re.I,
+)
+
 _VIDEO_ID_RE = re.compile(r'"videoId":"([A-Za-z0-9_-]{11})"')
 
 
@@ -242,7 +294,7 @@ class PaintSpec:
 
 @dataclass(frozen=True)
 class RouteResult:
-    kind: str  # "instant" | "local_reply" | "chat" | "mode" | "stop" | "explain" | "paint" | "art" | "anime" | "refine" | "planner"
+    kind: str  # "instant" | "local_reply" | "uia_click" | "mail" | "chat" | "mode" | "stop" | "explain" | "paint" | "art" | "anime" | "refine" | "planner"
     actions: list[dict] = field(default_factory=list)
     mode: str | None = None
     paint: PaintSpec | None = None
@@ -261,6 +313,7 @@ _YT_CACHE: dict[str, str] = {}
 
 
 def resolve_youtube_watch_url(query: str, *, opener=None, timeout_s: float = 3.2) -> str:
+    """Resolve the #1 ORGANIC YouTube video URL (skipping promoted/ad videoId slots)."""
     q = str(query or "").strip()
     search_url = f"https://www.youtube.com/results?search_query={quote_plus(q)}"
     if not q:
@@ -279,23 +332,28 @@ def resolve_youtube_watch_url(query: str, *, opener=None, timeout_s: float = 3.2
                 with client.stream("GET", search_url, headers=headers, timeout=timeout_s) as resp:
                     for chunk in resp.iter_text(chunk_size=16384):
                         buf += chunk
-                        m = _VIDEO_ID_RE.search(buf)
+                        m = _ORGANIC_VIDEO_ID_RE.search(buf)
                         if m:
-                            url = f"https://www.youtube.com/watch?v={m.group(1)}&autoplay=1"
+                            url = f"https://www.youtube.com/watch?v={m.group(1)}"
                             if len(_YT_CACHE) > 64:
                                 _YT_CACHE.clear()
                             _YT_CACHE[cache_key] = url
                             return url
                         if len(buf) > 1_200_000:
                             break
+                m_fb = _VIDEO_ID_RE.search(buf)
+                if m_fb:
+                    url = f"https://www.youtube.com/watch?v={m_fb.group(1)}"
+                    _YT_CACHE[cache_key] = url
+                    return url
                 return search_url
         req = urllib.request.Request(search_url, headers=headers)
         open_fn = opener or urllib.request.urlopen
         with open_fn(req, timeout=timeout_s) as resp:
             html = resp.read().decode("utf-8", errors="ignore")
-        m = _VIDEO_ID_RE.search(html)
+        m = _ORGANIC_VIDEO_ID_RE.search(html) or _VIDEO_ID_RE.search(html)
         if m:
-            url = f"https://www.youtube.com/watch?v={m.group(1)}&autoplay=1"
+            url = f"https://www.youtube.com/watch?v={m.group(1)}"
             if opener is None:
                 _YT_CACHE[cache_key] = url
             return url
@@ -471,6 +529,18 @@ def route_step(
     if _UNMUTE_RE.match(low):
         return RouteResult(kind="local_reply", subject="unmute")
 
+    # Instant Global Media Transport Controls (pauses/resumes/skips YouTube, Spotify, Chrome, VLC reliably!)
+    if _MEDIA_PLAY_PAUSE_RE.match(low):
+        return RouteResult(kind="local_reply", subject="media_play_pause")
+    if _MEDIA_NEXT_RE.match(low):
+        return RouteResult(kind="local_reply", subject="media_next")
+    if _MEDIA_PREV_RE.match(low):
+        return RouteResult(kind="local_reply", subject="media_prev")
+    if _MEDIA_FWD_RE.match(low):
+        return RouteResult(kind="local_reply", subject="media_forward")
+    if _MEDIA_REW_RE.match(low):
+        return RouteResult(kind="local_reply", subject="media_rewind")
+
     # Smart Gmail compose / mail drafting ("mail to alex@gmail.com about project...")
     if _MAIL_RE.match(norm_clean.rstrip(".!?")):
         return RouteResult(kind="mail", subject=norm_clean.rstrip(".!?"))
@@ -541,6 +611,27 @@ def route_step(
     if re.fullmatch(r"scroll\s+up(?:\s+a\s+lot)?", low):
         return RouteResult(kind="instant", actions=[{"do": "scroll", "amount": 720 if "lot" in low else 360}])
 
+    # Named on-screen selection ("select Believer", "click Settings", "play Naatu Naatu on my screen") -> instant UIA!
+    m_pos_named = _PLAY_ON_SCREEN_RE.match(norm_clean.rstrip(".!?"))
+    if m_pos_named:
+        lbl = m_pos_named.group(1).strip(" ,.!?\"'")
+        if lbl and not _PURE_ORDINAL_RE.match(lbl) and not re.search(r"\b(?:button|icon|corner|row|column)\b", lbl, re.I):
+            return RouteResult(kind="uia_click", subject=lbl)
+
+    m_sel = _UIA_SELECT_RE.match(norm_clean.rstrip(".!?"))
+    if m_sel:
+        lbl = m_sel.group(1).strip(" ,.!?\"'")
+        lbl_low = lbl.lower()
+        if (
+            lbl
+            and lbl_low not in ("all", "everything")
+            and "on screen" not in lbl_low
+            and "on my screen" not in lbl_low
+            and not _PURE_ORDINAL_RE.match(lbl_low)
+            and not re.search(r"\b(?:corner|top|bottom|left|right|middle|center|here|there|position)\b", lbl_low)
+        ):
+            return RouteResult(kind="uia_click", subject=lbl)
+
     # Positional on-screen targets ALWAYS go to visual planner (never hijacked into search URL!)
     if _POSITIONAL_RE.search(low) and low.startswith(("play ", "open ", "click ", "watch ")):
         return RouteResult(
@@ -548,68 +639,131 @@ def route_step(
             hint="Click directly on the matching visible item at the requested position on screen; do NOT open a search URL.",
         )
 
-    # Direct open site / known Windows app / Start Menu & UWP installed app
-    m_open = re.fullmatch(r"(?:open|launch|go\s+to)\s+(?:the\s+)?(.+?)(?:\s+app|\s+website|\s+site)?", low)
+    # Windows File Explorer local file/folder open & search (NEVER leaks file requests to Google!)
+    if _FILE_EXPLORER_GENERIC_RE.match(low):
+        if "documents" in low:
+            return RouteResult(kind="local_reply", subject="file_open", hint="documents")
+        return RouteResult(kind="local_reply", subject="file_explorer", hint="")
+
+    m_fsearch = _FILE_SEARCH_RE.match(norm_clean.rstrip(".!?"))
+    if m_fsearch:
+        fq = (m_fsearch.group(1) or m_fsearch.group(2) or m_fsearch.group(3) or "").strip(" \"'")
+        if fq:
+            return RouteResult(kind="local_reply", subject="file_search", hint=fq)
+
+    m_fopen = _FILE_OPEN_RE.match(norm_clean.rstrip(".!?"))
+    if m_fopen:
+        fq = (m_fopen.group(1) or m_fopen.group(2) or "").strip(" \"'")
+        if fq and not _POSITIONAL_RE.search(fq):
+            return RouteResult(kind="local_reply", subject="file_open", hint=fq)
+
+    # Explicit "open <X> in chrome / browser" -> open directly in browser
+    m_open_web = re.fullmatch(r"(?:open|launch|go\s+to)\s+(?:the\s+)?(.+?)\s+(?:in|on)\s+(?:chrome|google\s+chrome|edge|browser)", low)
+    if m_open_web:
+        tgt = m_open_web.group(1).strip()
+        web_map = {
+            "youtube": "https://www.youtube.com",
+            "spotify": "https://open.spotify.com",
+            "whatsapp": "https://web.whatsapp.com",
+            "gmail": "https://mail.google.com",
+            "google": "https://www.google.com",
+            "github": "https://github.com",
+            "netflix": "https://www.netflix.com",
+            "instagram": "https://www.instagram.com",
+        }
+        url = web_map.get(tgt) or (f"https://www.{tgt}.com" if re.fullmatch(r"[a-z0-9-]{2,30}", tgt) else f"https://www.google.com/search?q={quote_plus(tgt)}")
+        return RouteResult(kind="instant", actions=[{"do": "open", "name": url}])
+
+    # Direct open: check Windows folders & local filenames FIRST, then Windows apps, falling back to browser only if not local!
+    m_open = re.fullmatch(r"(?:open|launch|go\s+to)\s+(?:the\s+|my\s+)?(.+?)(?:\s+app|\s+website|\s+site)?", low)
     if m_open:
         tgt = m_open.group(1).strip()
-        if tgt in _KNOWN_SITES:
-            return RouteResult(kind="instant", actions=[{"do": "open", "name": _KNOWN_SITES[tgt]}])
+        explicit_web = low.endswith((" website", " site"))
+        if not explicit_web:
+            if tgt in _KNOWN_WIN_FOLDERS:
+                return RouteResult(kind="local_reply", subject="file_open", hint=tgt)
+            if _LOCAL_FILE_EXT_RE.match(tgt) and not tgt.endswith((".com", ".org", ".net", ".io", ".ai", ".in", ".edu", ".gov")):
+                return RouteResult(kind="local_reply", subject="file_open", hint=tgt)
+        if explicit_web and tgt in _WEB_ONLY_SITES:
+            return RouteResult(kind="instant", actions=[{"do": "open", "name": _WEB_ONLY_SITES[tgt]}])
+        if tgt in _WEB_ONLY_SITES:
+            return RouteResult(kind="instant", actions=[{"do": "open", "name": _WEB_ONLY_SITES[tgt]}])
         if tgt in _KNOWN_APPS:
             return RouteResult(kind="instant", actions=[{"do": "open", "name": tgt}])
         if 1 <= len(tgt.split()) <= 4 and not _POSITIONAL_RE.search(tgt) and not re.search(r"\b(?:file|folder|document|email|mail|tab|page|video|song)\b", tgt):
             return RouteResult(kind="instant", actions=[{"do": "open", "name": tgt}])
 
-    # Direct typing/writing ("type hello world", "write hello world")
+    # Direct typing/writing ("type bee", "type hello world", "write hello world")
     m_type = re.fullmatch(r"(?:type|write)\s+(.+)", norm_clean, re.I)
     if m_type and not re.search(r"\b(?:email|mail|letter|essay|code|script|program)\b", m_type.group(1), re.I):
         payload = m_type.group(1).strip().strip("\"'")
+        # Strip Whisper's automatic trailing period on short dictated words/phrases ("Type bee." -> "bee")
+        if payload.endswith(".") and not payload.endswith("..") and len(payload.split()) <= 6:
+            payload = payload[:-1].strip()
         if payload:
             return RouteResult(kind="instant", actions=[{"do": "type", "text": payload}])
 
     # Generic music / song playback ("play a song", "play music", "open and play a song")
     if re.fullmatch(r"(?:open\s+and\s+)?(?:play|listen\s+to)\s+(?:a\s+|any\s+|some\s+|me\s+a\s+)?(?:music|songs?|tracks?)(?:\s+(?:on|from|in)\s+youtube)?", low):
         url = resolve_youtube_watch_url("top trending hit song official audio") if resolve_yt_autoplay else "https://music.youtube.com"
-        return RouteResult(kind="instant", actions=[{"do": "open", "name": url}])
+        return RouteResult(kind="instant", actions=[{"do": "open", "name": url, "reuse_tab": True}])
 
     # Named song on YouTube ("play <song name> on youtube", "open and play <song name>", "play song <name>")
     m_yt = (
-        re.fullmatch(r"(?:open\s+and\s+)?(?:play|listen\s+to)\s+(?:the\s+)?(?:song\s+)?(.+?)\s+(?:on|from|in)\s+youtube", low)
-        or re.fullmatch(r"play\s+youtube\s+(.+)", low)
+        re.fullmatch(r"(?:open\s+and\s+)?(?:play|listen\s+to)\s+(?:the\s+|a\s+|an\s+|some\s+)?(?:song\s+|video\s+)?(.+?)\s+(?:on|from|in)\s+youtube", low)
+        or re.fullmatch(r"play\s+youtube\s+(?:the\s+|a\s+)?(.+)", low)
     )
     if m_yt:
         q = m_yt.group(1).strip()
         url = resolve_youtube_watch_url(q) if resolve_yt_autoplay else f"https://www.youtube.com/results?search_query={quote_plus(q)}"
-        return RouteResult(kind="instant", actions=[{"do": "open", "name": url}])
+        return RouteResult(kind="instant", actions=[{"do": "open", "name": url, "song_query": q, "reuse_tab": True}])
 
     m_sp = (
-        re.fullmatch(r"(?:open\s+and\s+)?(?:play|listen\s+to)\s+(?:the\s+)?(?:song\s+)?(.+?)\s+(?:on|from|in)\s+spotify", low)
-        or re.fullmatch(r"play\s+spotify\s+(.+)", low)
+        re.fullmatch(r"(?:open\s+and\s+)?(?:play|listen\s+to)\s+(?:the\s+|a\s+|an\s+|some\s+)?(?:song\s+|video\s+)?(.+?)\s+(?:on|from|in)\s+spotify", low)
+        or re.fullmatch(r"play\s+spotify\s+(?:the\s+|a\s+)?(.+)", low)
     )
     if m_sp:
         q = m_sp.group(1).strip()
-        return RouteResult(kind="instant", actions=[{"do": "open", "name": f"https://open.spotify.com/search/{quote(q)}"}])
+        return RouteResult(kind="instant", actions=[{"do": "open", "name": f"https://open.spotify.com/search/{quote(q)}", "reuse_tab": True}])
 
-    m_play = re.fullmatch(r"(?:open\s+and\s+)?(?:play|listen\s+to)\s+(?:the\s+)?(?:song\s+)?(.+)", low)
+    m_play = re.fullmatch(r"(?:open\s+and\s+)?(?:play|listen\s+to)\s+(?:the\s+|a\s+|an\s+|some\s+)?(?:song\s+|video\s+)?(.+)", low)
     if m_play:
         q = m_play.group(1).strip()
         if 1 <= len(q.split()) <= 14:
             url = resolve_youtube_watch_url(q) if resolve_yt_autoplay else f"https://www.youtube.com/results?search_query={quote_plus(q)}"
-            return RouteResult(kind="instant", actions=[{"do": "open", "name": url}])
+            return RouteResult(kind="instant", actions=[{"do": "open", "name": url, "song_query": q, "reuse_tab": True}])
+
+    # YouTube search inside the existing YouTube tab ("search youtube for X", "search for X on youtube")
+    m_yt_search = (
+        re.fullmatch(r"search\s+(?:on\s+|in\s+)?youtube\s+(?:for\s+)?(.+)", low)
+        or re.fullmatch(r"search\s+(?:for\s+)?(.+?)\s+(?:on|in)\s+youtube", low)
+    )
+    if m_yt_search:
+        q = m_yt_search.group(1).strip()
+        if q:
+            return RouteResult(kind="instant", actions=[{"do": "open", "name": f"https://www.youtube.com/results?search_query={quote_plus(q)}", "reuse_tab": True}])
 
     # Google search
     m_search = re.fullmatch(r"(?:search(?:\s+(?:on\s+)?google)?\s+(?:for\s+)?|google\s+)(.+)", low)
     if m_search:
         q = m_search.group(1).strip()
         if q:
-            return RouteResult(kind="instant", actions=[{"do": "open", "name": f"https://www.google.com/search?q={quote_plus(q)}"}])
+            return RouteResult(kind="instant", actions=[{"do": "open", "name": f"https://www.google.com/search?q={quote_plus(q)}", "reuse_tab": True}])
 
     # Studio artwork generation ("draw Shin-chan", "create a 3D sphere")
     m_art = re.match(r"^(?:draw|paint|generate|create|make|render|illustrate|sketch)\s+(?:me\s+)?(?:an?\s+)?(.+)$", norm, re.I)
     if m_art and not re.search(r"\b(?:email|mail|tab|folder|file|script|code|note|reminder|task|meeting)\b", m_art.group(1), re.I):
         return RouteResult(kind="art", subject=m_art.group(1).strip(" .!?"))
 
-    # Conversational Q&A / general knowledge (Ultron streaming voice brain — no unnecessary screenshots)
+    # Conversational Q&A / general chat (no unnecessary screenshots unless UI/desktop action is requested)
     if _CHAT_START_RE.match(low) and not _SCREEN_REF_RE.search(low):
+        return RouteResult(kind="chat", subject=norm)
+    if not _SCREEN_REF_RE.search(low) and not re.search(
+        r"\b(?:click|double\s+click|right\s+click|tap|press|hit|type|write|scroll|drag|open|launch|"
+        r"close|minimize|maximize|switch|focus|select|copy|paste|save|delete|remove|rename|move|"
+        r"button|link|icon|menu|field|box|tab|window|file|folder|app|browser|chrome|edge|paint|notepad)\b",
+        low,
+    ):
         return RouteResult(kind="chat", subject=norm)
 
     return RouteResult(kind="planner")

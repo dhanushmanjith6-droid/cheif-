@@ -18,10 +18,11 @@ import shutil
 import subprocess
 import threading
 import time
+from collections import deque
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
-from urllib.parse import quote_plus
+from urllib.parse import quote, quote_plus
 
 from .providers import get_http_client, normalize_spec, resolve_key, select_best_model, gemini_fast_generation_config
 from .storage import get_data_dir, redact_secrets
@@ -232,24 +233,86 @@ def find_uwp_appid(name: str) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# Instant Windows Volume, Mute & Brightness Controls
+# Instant Windows Volume, Mute, Global Media & Brightness Controls
 # ---------------------------------------------------------------------------
-def _send_vk(vk_code: int, repeat: int = 1) -> None:
+_KEYEVENTF_EXTENDEDKEY = 0x0001
+_KEYEVENTF_KEYUP = 0x0002
+
+
+def _send_vk(vk_code: int, repeat: int = 1, *, extended: bool = False) -> None:
     if os.name != "nt":
         return
     u32 = ctypes.windll.user32
+    down_flags = _KEYEVENTF_EXTENDEDKEY if extended else 0
+    up_flags = down_flags | _KEYEVENTF_KEYUP
     for _ in range(max(1, int(repeat))):
-        u32.keybd_event(vk_code, 0, 0, 0)
-        u32.keybd_event(vk_code, 0, 0x0002, 0)
+        u32.keybd_event(vk_code, 0, down_flags, 0)
+        u32.keybd_event(vk_code, 0, up_flags, 0)
+
+
+def control_media(action: str, active_window: str = "") -> str:
+    """Control playing video/audio globally via Win32 System Media Transport keys (YouTube, Spotify, Chrome, VLC)."""
+    act = str(action or "").strip().lower()
+    win_low = (active_window or "").lower()
+    is_yt = "youtube" in win_low and "music.youtube" not in win_low
+
+    if act in ("play_pause", "pause", "resume"):
+        # VK_MEDIA_PLAY_PAUSE (0xB3) with EXTENDEDKEY works globally across Chrome, Edge, Spotify, VLC even when unfocused
+        _send_vk(0xB3, 1, extended=True)
+        return "Toggled play/pause, sir."
+
+    if act == "next":
+        if is_yt and os.name == "nt":
+            try:
+                import pyautogui
+
+                pyautogui.hotkey("shift", "n")
+                return "Skipped to the next YouTube video, sir."
+            except Exception:
+                pass
+        _send_vk(0xB0, 1, extended=True)  # VK_MEDIA_NEXT_TRACK
+        return "Skipped to the next track, sir."
+
+    if act == "prev":
+        if is_yt and os.name == "nt":
+            try:
+                import pyautogui
+
+                pyautogui.hotkey("shift", "p")
+                return "Went to the previous YouTube video, sir."
+            except Exception:
+                pass
+        _send_vk(0xB1, 1, extended=True)  # VK_MEDIA_PREV_TRACK
+        return "Returned to the previous track, sir."
+
+    if act == "forward":
+        try:
+            import pyautogui
+
+            pyautogui.press("l" if is_yt else "right")
+        except Exception:
+            _send_vk(0x27, 1, extended=True)  # VK_RIGHT
+        return "Fast-forwarded, sir."
+
+    if act == "rewind":
+        try:
+            import pyautogui
+
+            pyautogui.press("j" if is_yt else "left")
+        except Exception:
+            _send_vk(0x25, 1, extended=True)  # VK_LEFT
+        return "Rewound, sir."
+
+    return "Done."
 
 
 def adjust_volume(direction: str, steps: int = 5) -> str:
     """Zero-latency Win32 volume up/down (each step = 2%, default 5 steps = 10%)."""
     n = max(1, min(25, int(steps)))
     if direction == "up":
-        _send_vk(0xAF, n)
+        _send_vk(0xAF, n, extended=True)
         return f"Increased volume by {n * 2} percent, sir."
-    _send_vk(0xAE, n)
+    _send_vk(0xAE, n, extended=True)
     return f"Decreased volume by {n * 2} percent, sir."
 
 
@@ -722,6 +785,214 @@ def parse_and_set_reminder(body: str, store: ReminderStore | None = None) -> str
         st.add(task, due.timestamp(), when_lbl)
         return f"Reminder set: {task} at {when_lbl}."
     return None
+
+
+# ---------------------------------------------------------------------------
+# Local Windows File Explorer Open & Search (Never Leaks File Queries to Google)
+# ---------------------------------------------------------------------------
+_SKIP_SEARCH_DIRS: frozenset[str] = frozenset(
+    {
+        ".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache",
+        ".pytest_cache", "appdata", "$recycle.bin", "system volume information",
+    }
+)
+
+_UNSAFE_EXEC_EXTS: frozenset[str] = frozenset(
+    {".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".jse", ".wsf", ".msi", ".scr", ".reg", ".com"}
+)
+
+
+def _special_windows_folders() -> dict[str, Path]:
+    home = Path.home()
+    onedrive = Path(os.environ.get("OneDrive") or (home / "OneDrive"))
+    mapping: dict[str, Path] = {
+        "home": home,
+        "user": home,
+        "user folder": home,
+        "desktop": home / "Desktop",
+        "downloads": home / "Downloads",
+        "download": home / "Downloads",
+        "documents": home / "Documents",
+        "document": home / "Documents",
+        "docs": home / "Documents",
+        "pictures": home / "Pictures",
+        "photos": home / "Pictures",
+        "videos": home / "Videos",
+        "movies": home / "Videos",
+        "music": home / "Music",
+        "onedrive": onedrive,
+        "c drive": Path("C:/"),
+        "local disk c": Path("C:/"),
+        "c:": Path("C:/"),
+        "d drive": Path("D:/"),
+        "local disk d": Path("D:/"),
+        "d:": Path("D:/"),
+    }
+    # Prefer OneDrive-backed Desktop/Documents if the standard folder is missing
+    for key, sub in (("desktop", "Desktop"), ("documents", "Documents"), ("docs", "Documents"), ("pictures", "Pictures")):
+        if not mapping[key].exists() and (onedrive / sub).exists():
+            mapping[key] = onedrive / sub
+    return mapping
+
+
+def find_local_file_or_folder(
+    query: str,
+    *,
+    search_roots: tuple[Path, ...] | None = None,
+    max_depth: int = 3,
+    timeout_s: float = 0.55,
+) -> Path | None:
+    """Fast bounded search across user folders (Desktop, Downloads, Documents, Pictures, Videos, Music, OneDrive)."""
+    raw = str(query or "").strip().strip("\"'")
+    if not raw:
+        return None
+    low = raw.lower()
+    special = _special_windows_folders()
+    if low in special and special[low].exists():
+        return special[low]
+
+    direct = Path(os.path.expandvars(raw)).expanduser()
+    try:
+        if direct.exists():
+            return direct
+    except Exception:
+        pass
+
+    roots: list[Path] = []
+    if search_roots is not None:
+        roots = [Path(r) for r in search_roots if Path(r).exists()]
+    else:
+        home = Path.home()
+        onedrive = Path(os.environ.get("OneDrive") or (home / "OneDrive"))
+        for cand in (
+            home / "Desktop",
+            onedrive / "Desktop",
+            home / "Downloads",
+            home / "Documents",
+            onedrive / "Documents",
+            home / "Pictures",
+            onedrive / "Pictures",
+            home / "Videos",
+            home / "Music",
+            home,
+        ):
+            try:
+                if cand.exists() and cand not in roots:
+                    roots.append(cand)
+            except Exception:
+                continue
+
+    q_toks = [t for t in re.findall(r"[a-z0-9]+", low) if len(t) >= 2]
+    deadline = time.monotonic() + max(0.08, float(timeout_s))
+    best_score = 0
+    best_path: Path | None = None
+
+    q_dirs: deque[tuple[Path, int]] = deque((r, 0) for r in roots)
+    seen_dirs: set[str] = set()
+    while q_dirs and time.monotonic() < deadline:
+        cur_dir, depth = q_dirs.popleft()
+        key_d = str(cur_dir).lower()
+        if key_d in seen_dirs:
+            continue
+        seen_dirs.add(key_d)
+        try:
+            with os.scandir(cur_dir) as it:
+                for entry in it:
+                    if time.monotonic() >= deadline:
+                        break
+                    ename = entry.name
+                    elow = ename.lower()
+                    if ename.startswith(".") and not low.startswith("."):
+                        continue
+                    try:
+                        is_dir = entry.is_dir(follow_symlinks=False)
+                    except Exception:
+                        is_dir = False
+                    if is_dir and elow in _SKIP_SEARCH_DIRS:
+                        continue
+
+                    stem_low = Path(ename).stem.lower()
+                    score = 0
+                    if elow == low:
+                        score = 100
+                    elif stem_low == low:
+                        score = 95
+                    elif elow.startswith(low) and len(low) >= 2:
+                        score = 82
+                    elif q_toks:
+                        e_toks = set(re.findall(r"[a-z0-9]+", elow))
+                        hits = sum(1 for t in q_toks if t in e_toks or any(et.startswith(t) for et in e_toks))
+                        if hits == len(q_toks):
+                            score = 74
+                    if score == 0 and len(low) >= 3 and low in elow:
+                        score = 62
+
+                    if score > best_score:
+                        best_score = score
+                        best_path = Path(entry.path)
+                        if best_score >= 100:
+                            return best_path
+
+                    if is_dir and depth < max_depth and cur_dir != Path.home():
+                        q_dirs.append((Path(entry.path), depth + 1))
+                    elif is_dir and depth == 0 and cur_dir == Path.home() and elow not in _SKIP_SEARCH_DIRS:
+                        # Only descend 1 level from %USERPROFILE% into non-hidden user folders
+                        q_dirs.append((Path(entry.path), max_depth))
+        except Exception:
+            continue
+    return best_path
+
+
+def open_or_search_file_explorer(
+    query: str = "",
+    *,
+    reveal_only: bool = False,
+    search_roots: tuple[Path, ...] | None = None,
+) -> str:
+    """Open Windows File Explorer, open a matched local file/folder, or launch native Explorer search."""
+    clean_q = re.sub(
+        r"^(?:my\s+|the\s+)?(?:file|files|folder|folders|document|documents|directory)\s+",
+        "",
+        str(query or "").strip().strip("\"'"),
+        flags=re.I,
+    )
+    clean_q = re.sub(r"\s+(?:file|folder|document|in\s+file\s+explorer|in\s+explorer|in\s+files)$", "", clean_q, flags=re.I).strip()
+
+    if not clean_q or clean_q.lower() in ("file", "files", "folder", "folders", "explorer", "file explorer", "my files"):
+        if os.name == "nt":
+            subprocess.Popen(["explorer.exe"])
+        return "Opened Windows File Explorer, sir."
+
+    match = find_local_file_or_folder(clean_q, search_roots=search_roots)
+    if match is not None:
+        if os.name == "nt":
+            if match.is_dir():
+                subprocess.Popen(["explorer.exe", str(match)])
+                return f"Opened folder '{match.name}' in File Explorer."
+            if reveal_only or match.suffix.lower() in _UNSAFE_EXEC_EXTS:
+                subprocess.Popen(["explorer.exe", f"/select,{match}"])
+                if match.suffix.lower() in _UNSAFE_EXEC_EXTS and not reveal_only:
+                    return f"Highlighted executable '{match.name}' in File Explorer for your safety review, sir."
+                return f"Found '{match.name}' and highlighted it in File Explorer."
+            try:
+                os.startfile(str(match))
+                return f"Opened '{match.name}' from {match.parent.name}."
+            except Exception:
+                subprocess.Popen(["explorer.exe", f"/select,{match}"])
+                return f"Highlighted '{match.name}' in File Explorer."
+        return f"Found '{match.name}' at {match}."
+
+    # Not in immediate top folders -> open Windows File Explorer's built-in search (NEVER Google!)
+    if os.name == "nt":
+        home_str = str(Path.home())
+        search_uri = f"search-ms:query={quote(clean_q)}&crumb=location:{quote(home_str)}&displayname={quote('Search Results for ' + clean_q)}"
+        try:
+            os.startfile(search_uri)
+            return f"Searching for '{clean_q}' in Windows File Explorer."
+        except Exception:
+            subprocess.Popen(["explorer.exe", home_str])
+            return f"Opened File Explorer to search for '{clean_q}'."
+    return f"Could not find '{clean_q}' locally."
 
 
 # ---------------------------------------------------------------------------
