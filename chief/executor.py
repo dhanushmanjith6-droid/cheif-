@@ -33,6 +33,7 @@ from PIL import Image, ImageDraw
 
 from freefall import typed_text
 
+from .contracts import ActionRequest, ActionResult, ErrorCode, ResultTruth
 from .pc_tools import (
     MemoryStore,
     ReminderStore,
@@ -54,6 +55,7 @@ from .pc_tools import (
     set_volume_percent,
     stream_conversational_reply,
 )
+from .policy import PolicyGate, wrap_untrusted_content
 from .providers import (
     GEMINI_IMAGE_MODELS,
     call_with_failover,
@@ -63,11 +65,13 @@ from .providers import (
     stream_actions_with_failover,
 )
 from .router import MODES, PaintSpec, RouteResult, route_step, split_commands
+from .session import SessionManager, StopController
 from .storage import (
     DATA_DIR,
     AppNotesStore,
     HistoryStore,
     RotatingLog,
+    ShareConsentStore,
     StepRecord,
     StepTiming,
     TaskRecord,
@@ -1815,12 +1819,25 @@ class ChiefEngine:
         notes: AppNotesStore | None = None,
         logger: RotatingLog | None = None,
         uia_backend: Any = None,
+        session_mgr: SessionManager | None = None,
+        policy_gate: PolicyGate | None = None,
+        consent_store: ShareConsentStore | None = None,
+        enforce_cloud_consent: bool = False,
     ) -> None:
         self.history = history or HistoryStore()
         self.notes = notes or AppNotesStore()
         self.logger = logger or RotatingLog()
         self.uia = uia_backend if uia_backend is not None else WindowsUIABackend()
         self.abort_event = threading.Event()
+        self.session_mgr = session_mgr or SessionManager(release_inputs_fn=release_all_inputs)
+        self.consent = consent_store or ShareConsentStore()
+        self.policy = policy_gate or PolicyGate(
+            self.session_mgr,
+            consent_store=self.consent,
+            enforce_cloud_consent=enforce_cloud_consent,
+        )
+        self.session_mgr.bus.subscribe("emergency_stop", lambda _t, _d: self.abort_event.set())
+        self.session_mgr.bus.subscribe("user_takeover", lambda _t, _d: self.abort_event.set())
         self.last_art_image: Image.Image | None = None
         self.last_art_prompt: str = ""
         self.chat_history: list[dict[str, str]] = []
@@ -1829,7 +1846,8 @@ class ChiefEngine:
 
     def stop(self) -> int:
         self.abort_event.set()
-        return release_all_inputs()
+        info = self.session_mgr.emergency_stop("emergency_stop")
+        return int(info.get("released_inputs", 0))
 
     def _run_local_reply(self, subject: str, hint: str, *, mode: str) -> str:
         now = datetime.now()
@@ -1986,12 +2004,16 @@ class ChiefEngine:
         if len(subtasks) > 1:
             _log(f"Running {len(subtasks)} commands in sequence: {' -> '.join(subtasks)}")
 
+        task = self.session_mgr.start_task(text, mode=mode, steps_desc=subtasks)
+
         try:
             for idx, sub in enumerate(subtasks, start=1):
-                if self.abort_event.is_set():
+                if self.abort_event.is_set() or task.cancel_token.is_cancelled or self.session_mgr.stop_controller.check_human_takeover():
                     status = "stopped"
                     _log("Stopped by user.")
                     break
+                if idx - 1 < len(task.steps):
+                    task.steps[idx - 1].status = "active"
 
                 prefix = f"[{idx}/{len(subtasks)}] " if len(subtasks) > 1 else ""
                 route = route_step(sub, active_window=active_window_title(), resolve_yt_autoplay=(mode == "drive"))
@@ -2038,6 +2060,16 @@ class ChiefEngine:
                     notes_out.append(ans)
                     steps.append(self.history.make_step({"do": route.subject, "arg": route.hint}, timing=StepTiming(act_ms=loc_ms)))
                     continue
+
+                # Enforce Local-Only privacy lock & cloud data-sharing consent before any model call
+                if route.kind in ("chat", "explain", "art", "anime", "refine", "planner"):
+                    cloud_ok, cloud_reason = self.policy.check_cloud_provider(model)
+                    if not cloud_ok:
+                        status = "denied"
+                        err_msg = cloud_reason
+                        _log(f"[denied] {cloud_reason}")
+                        steps.append(self.history.make_step({"do": route.kind}, status="denied", note=cloud_reason))
+                        break
 
                 if route.kind == "chat":
                     t_c = time.monotonic()
@@ -2258,13 +2290,30 @@ class ChiefEngine:
 
                 def _run_action(act: dict[str, Any], *, step_think_ms: float, settle_after: bool) -> bool:
                     nonlocal status, err_msg
-                    if self.abort_event.is_set():
+                    if self.abort_event.is_set() or task.cancel_token.is_cancelled or self.session_mgr.stop_controller.check_human_takeover():
                         status = "stopped"
                         return False
                     sw_w = shot.width if shot is not None else 1920
                     sh_h = shot.height if shot is not None else 1080
                     exec_act = dict(act)
                     do_kind = str(exec_act.get("do", "")).lower()
+
+                    # Central Phase 1 PolicyGate pre-check (risk, scopes, local-only, stale target, approvals)
+                    act_req = ActionRequest(
+                        action_type=do_kind,
+                        parameters=exec_act,
+                        session_id=self.session_mgr.session.session_id,
+                        task_id=task.task_id,
+                        approval_id=str(exec_act.get("_approval_id") or ""),
+                        cancel_token=task.cancel_token,
+                    )
+                    pol_dec = self.policy.evaluate(act_req, mode=mode)
+                    if not pol_dec.allowed:
+                        status = "denied"
+                        err_msg = pol_dec.reason
+                        _log(f"[denied] {pol_dec.reason}")
+                        steps.append(self.history.make_step(exec_act, status="denied", timing=StepTiming(see_ms=see_ms, think_ms=step_think_ms), note=pol_dec.reason))
+                        return False
 
                     # UI Automation target-first resolution + password guard for clicks
                     if do_kind in ("click", "double_click", "right_click"):
@@ -2280,6 +2329,7 @@ class ChiefEngine:
                             status = "denied"
                             err_msg = res.reason
                             _log(f"[denied] {res.reason}")
+                            self.session_mgr.record_audit("uia_denied", task_id=task.task_id, action_id=act_req.action_id, risk_level=act_req.risk_level.value, status="denied", summary=res.reason)
                             steps.append(self.history.make_step(exec_act, status="denied", timing=StepTiming(see_ms=see_ms, think_ms=step_think_ms), note=res.reason))
                             return False
                         exec_act["_resolved_px"] = res.px
@@ -2292,6 +2342,7 @@ class ChiefEngine:
                             status = "denied"
                             err_msg = reason
                             _log(f"[denied] {reason}")
+                            self.session_mgr.record_audit("safety_denied", task_id=task.task_id, action_id=act_req.action_id, risk_level=act_req.risk_level.value, status="denied", summary=reason)
                             steps.append(self.history.make_step(exec_act, status="denied", timing=StepTiming(see_ms=see_ms, think_ms=step_think_ms), note=reason))
                             return False
                         # Never type into a focused password field (Windows UI Automation check)
@@ -2302,6 +2353,7 @@ class ChiefEngine:
                                 status = "denied"
                                 err_msg = reason
                                 _log(f"[denied] {reason}")
+                                self.session_mgr.record_audit("password_focus_denied", task_id=task.task_id, action_id=act_req.action_id, risk_level="critical", status="denied", summary=reason)
                                 steps.append(self.history.make_step(exec_act, status="denied", timing=StepTiming(see_ms=see_ms, think_ms=step_think_ms), note=reason))
                                 return False
 
@@ -2309,15 +2361,49 @@ class ChiefEngine:
                         summary = self.history.summarize_action(exec_act)
                         _log(f"[{mode}] Planned: {summary}")
                         notes_out.append(f"[{mode}] {summary}")
+                        act_res = ActionResult(action_id=act_req.action_id, status=mode, truth=ResultTruth.DRY_RUN, target_observed=summary)
+                        self.session_mgr.record_audit("action_planned", task_id=task.task_id, action_id=act_req.action_id, trace_id=act_res.trace_id, risk_level=act_req.risk_level.value, status=mode, summary=summary)
                         steps.append(self.history.make_step(exec_act, status=mode, timing=StepTiming(see_ms=see_ms, think_ms=step_think_ms)))
                         return True
                     t_a = time.monotonic()
-                    self._inject_action(exec_act, has_more=(idx < len(subtasks)), uia_backend=self.uia)
+                    self.session_mgr.set_state("acting", detail=do_kind)
+                    with self.session_mgr.action_lock:
+                        if self.abort_event.is_set() or task.cancel_token.is_cancelled or self.session_mgr.stop_controller.check_human_takeover():
+                            status = "stopped"
+                            return False
+                        self._inject_action(
+                            exec_act,
+                            has_more=(idx < len(subtasks)),
+                            uia_backend=self.uia,
+                            stop_controller=self.session_mgr.stop_controller,
+                        )
                     act_ms = (time.monotonic() - t_a) * 1000.0
                     app_ms = 0.0
+                    changed_obs = False
                     if settle_after and shot is not None:
-                        _, app_ms, _ = wait_until_settled(shot, abort_event=self.abort_event)
+                        self.session_mgr.set_state("verifying", detail=do_kind)
+                        _, app_ms, changed_obs = wait_until_settled(shot, abort_event=self.abort_event)
                     summary = self.history.summarize_action(exec_act)
+                    truth = ResultTruth.VERIFIED if changed_obs else ResultTruth.ATTEMPTED_UNVERIFIED
+                    act_res = ActionResult(
+                        action_id=act_req.action_id,
+                        status="verified" if changed_obs else "attempted",
+                        truth=truth,
+                        started_at=t_a,
+                        finished_at=time.monotonic(),
+                        target_observed=str(exec_act.get("_resolved_name") or exec_act.get("name") or do_kind),
+                        postcondition_evidence="screen_settled_changed" if changed_obs else "dispatched",
+                        error_code=ErrorCode.NONE,
+                    )
+                    self.session_mgr.record_audit(
+                        "action_executed",
+                        task_id=task.task_id,
+                        action_id=act_req.action_id,
+                        trace_id=act_res.trace_id,
+                        risk_level=act_req.risk_level.value,
+                        status=act_res.status,
+                        summary=summary,
+                    )
                     _log(f"[drive] Executed: {summary}")
                     notes_out.append(f"Done: {summary}")
                     steps.append(self.history.make_step(exec_act, timing=StepTiming(see_ms=see_ms, think_ms=step_think_ms, act_ms=act_ms, app_ms=app_ms)))
@@ -2332,7 +2418,10 @@ class ChiefEngine:
                     t1 = time.monotonic()
                     first_event_ms: float | None = None
                     app_rules = self.notes.prompt_block(target_window_title)
-                    prompt_txt = f"Mode: {mode}\nActive window: {target_window_title or 'Desktop'}\nRequest: {sub}"
+                    win_envelope, inj_hits = wrap_untrusted_content("active_window_title", target_window_title or "Desktop")
+                    if inj_hits:
+                        self.session_mgr.record_audit("prompt_injection_detected", task_id=task.task_id, risk_level="high", status="flagged", summary=", ".join(inj_hits))
+                    prompt_txt = f"Mode: {mode}\nActive window context:\n{win_envelope}\nUser Request: {sub}"
                     if route.hint:
                         prompt_txt += f"\nIMPORTANT: {route.hint}"
                     if app_rules:
@@ -2359,9 +2448,10 @@ class ChiefEngine:
             _log(f"Error: {err_msg}")
             self.logger.write(f"Task error: {err_msg}", level="ERROR")
         finally:
-            if self.abort_event.is_set() or status in ("stopped", "error"):
+            if self.abort_event.is_set() or task.cancel_token.is_cancelled or status in ("stopped", "error"):
                 release_all_inputs()
             final_answer = "\n".join(notes_out[-4:]) if notes_out else (err_msg or "Done.")
+            self.session_mgr.finish_task(task, status=status, summary=final_answer)
             self.history.append(
                 TaskRecord(
                     id=run_id,
@@ -2386,7 +2476,13 @@ class ChiefEngine:
         )
 
     @staticmethod
-    def _inject_action(act: dict[str, Any], *, has_more: bool = False, uia_backend: Any = None) -> None:
+    def _inject_action(
+        act: dict[str, Any],
+        *,
+        has_more: bool = False,
+        uia_backend: Any = None,
+        stop_controller: StopController | None = None,
+    ) -> None:
         import pyautogui
         import pyperclip
 
@@ -2412,7 +2508,11 @@ class ChiefEngine:
                         found = backend.find_target(song_q, timeout_s=0.32)
                         if found is not None and not is_password_uia_target(found) and _score_uia_match(song_q.lower(), found) >= 70:
                             cx, cy = found.center
+                            if stop_controller is not None:
+                                stop_controller.notify_agent_cursor(cx, cy)
                             pyautogui.moveTo(cx, cy, duration=0.05)
+                            if stop_controller is not None:
+                                stop_controller.notify_agent_cursor(cx, cy)
                             pyautogui.click()
                             time.sleep(0.15 if has_more else 0.05)
                             return
@@ -2437,7 +2537,11 @@ class ChiefEngine:
                     x, y = int(act["_resolved_px"]), int(act["_resolved_py"])
                 else:
                     x, y = int(float(act.get("x", 500)) / 1000 * (sw - 1)), int(float(act.get("y", 500)) / 1000 * (sh - 1))
+                if stop_controller is not None:
+                    stop_controller.notify_agent_cursor(x, y)
                 pyautogui.moveTo(x, y, duration=0.05)
+                if stop_controller is not None:
+                    stop_controller.notify_agent_cursor(x, y)
                 {"click": pyautogui.click, "double_click": pyautogui.doubleClick, "right_click": pyautogui.rightClick}[do]()
             elif do == "type":
                 txt = str(act.get("text", ""))
@@ -2452,10 +2556,14 @@ class ChiefEngine:
             elif do == "drag":
                 pts = [(int(float(p[0]) / 1000 * (sw - 1)), int(float(p[1]) / 1000 * (sh - 1))) for p in (act.get("points") or []) if len(p) >= 2]
                 if len(pts) >= 2:
+                    if stop_controller is not None:
+                        stop_controller.notify_agent_cursor(*pts[0])
                     pyautogui.moveTo(*pts[0], duration=0.03)
                     pyautogui.mouseDown()
                     try:
                         for p in pts[1:]:
+                            if stop_controller is not None:
+                                stop_controller.notify_agent_cursor(*p)
                             pyautogui.moveTo(*p, duration=0.02)
                     finally:
                         pyautogui.mouseUp()

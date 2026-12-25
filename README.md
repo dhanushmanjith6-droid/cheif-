@@ -1,33 +1,47 @@
-# Chief v3.1 — Hands-Free Windows AI Companion (3D Crimson Neural Orb + Holographic HUD)
+# Chief v3.2 (CHIEF 4.0 Autonomous Track — Phase 1 Control Plane)
 
-A fast, local-first Windows AI desktop companion featuring a **Floating 3D Crimson Neural Orb**, **Holographic Crimson HUD**, **True Hands-Free Voice Control**, **instant Volume / Brightness / Mute / Mail / Song Autoplay**, **zero-lag Start Menu + Store App Launching**, **multi-command chaining**, **Paint 2D & Paint 3D**, **Adobe Express / Firefly & 16:9 Anime Studio**, **Screen Explain**, **Safety Guards**, **MCP Server**, and **WebSocket Brain**.
+A local-first Windows 11 desktop AI agent combining an **Ultron Crimson Holographic HUD**, **Floating 3D Neural Orb**, **continuous offline-first Whisper voice control + Indian Neural TTS**, **Windows UI Automation target clicking**, **Windows File Explorer local search**, **single-tab browser/YouTube reuse**, and the **CHIEF 4.0 Safety Control Plane** (`SessionManager`, `EventBus`, `<50 ms` `StopController` with `2×Esc` & human mouse takeover, and central `PolicyGate`).
 
-## Quick Start (1 Word)
+## Quick Start
 - **Launch Chief (Floating 3D Crimson Orb + Holographic HUD + System Tray):**
-  Press **`Win + R`**, type **`chief`**, and press **Enter** — or double-click `start_chief.vbs`.
+  Press **`Win + R`**, type **`chief`**, and press **Enter** — or run:
+  ```powershell
+  .\.venv\Scripts\python.exe chief.py
+  ```
 - **Start Orb & Tray quietly (no HUD popup):** `chief gui --tray-only`
 - **Classic Tkinter Crimson HUD fallback:** `chief gui --tk`
-- **Direct CLI commands:** `chief open whatsapp`, `chief open paint 3d and draw a 3d cube`, `chief what's the weather`
-- **Interactive Terminal Voice:** `chief voice`
 - **Readiness Doctor:** `chief doctor`
+- **Live Microphone & Whisper Diagnostic:** `.\.venv\Scripts\python.exe mic_test.py`
+- **Live Screen Vision Check:** `.\.venv\Scripts\python.exe upgrade_chief.py check`
+- **Dry-Run CLI Task:** `chief run --dry-run --text "open notepad and write hello"`
 
-## What's New in Chief v3.0 (Ultron Architecture)
-- **Ultron Crimson Holographic HUD (`chief/hud_html.py`, `chief/desktop.py`):** Obsidian-crimson (`#070203`) radial interface, 56px `#ff2a1f` grid, glowing `C·H·I·E·F` header, 60 FPS 2D-canvas **3D Neural Sphere** inside 6 counter-rotating SVG rings, 7 accent swatches, live PC telemetry, Activity Log & Settings drawers, and inline Art Studio previews — launched as a frameless native app window via Microsoft Edge `--app` (zero Node/Vite required).
-- **Floating Transparent 3D Neural Orb (`ChiefOrbWidget`) + System Tray (`pystray`):** Churning 3D red neural mesh with firing synapses and glowing `C·H·I·E·F` label floating transparently on desktop. Click to open HUD, drag anywhere, right-click for quick menu, or press `Ctrl+Alt+U` to show/hide.
-- **Ultron Continuous Single-Stream Listening (`chief/voice.py` + `chief/mic_level.ps1`):**
-  - Automatically unmutes and sets Windows capture microphone level to 100% at boot.
-  - Keeps one continuous `sounddevice.InputStream` open on the best physical mic (skipping Virtual / Stereo Mix).
-  - Auto-gain boost (`normalize_audio_gain`) + `0.25s` tail pad so soft laptop mics never clip `"WhatsApp"`, `"Paint 3D"`, or `"Chief"`.
-  - Hard speaker-echo drop while speaking (`ECHO_TAIL = 0.85s`), **8-second follow-up window**, **Always-Direct** or **`"Chief"` Wake** mode, and instant spoken stop (`stop / wait / enough / quiet / cancel / ruko / bas / chup`).
-- **Pipelined Voice Synthesis (`ChiefTTS`):** Sentence-by-sentence neural speech supporting **Indian Neural Voices** (`Prabhat`, `Neerja Expressive`, Hindi, Telugu) AND pure-NumPy **Ultron Deep Metallic (Christopher)** DSP voice, pulsing the HUD sphere in real time.
-- **Sub-Second Local PC & Conversational Commands (`chief/pc_tools.py`, `chief/router.py`, `chief/executor.py`):**
-  - Instant time, date, battery, CPU/RAM/disk telemetry, live Open-Meteo weather (cached), Start Menu `.lnk` launcher for any installed app, safe `close <app>` with spoken `"yes"` / `"cancel"` confirmation, persistent reminders (spoken aloud when due + tray toast), local memory (`"remember ..."`), and streaming conversational Gemini Q&A.
+## Shipped & Verified Capabilities (`v3.2.0` + `CHIEF 4.0 Phase 1`)
+- **Interaction Shell (`chief/desktop.py`, `chief/hud_html.py`):** Frameless Edge `--app` Crimson Holographic HUD (with duplicate-window deduplication), 60 FPS 3D Neural Sphere, Floating 3D Desktop Orb (`ChiefOrbWidget`), and Windows System Tray (`pystray`).
+- **CHIEF 4.0 Phase 1 Control Plane (`chief/contracts.py`, `chief/session.py`, `chief/policy.py`):**
+  - Authoritative `SessionManager` & local `<1 ms` `EventBus` shared across HUD, Voice, CLI, MCP, and WebSocket.
+  - Central `PolicyGate` enforcing `PermissionScope`, `RiskLevel` (`low / medium / high / critical`), `Local-Only` privacy lock, `ShareConsentStore` cloud egress checks, stale-target observation expiry (`TargetRef.is_stale()`), protected file-path boundaries, and `<untrusted_data>` prompt-injection framing.
+  - Single-use, 60s-expiring, parameter-bound `ApprovalRequest` gates for high/critical operations.
+  - Priority `StopController`: global `2×Esc` within 1.0s and physical human mouse takeover (`>75 px` deviation or `(0, 0)` corner slam in `drive` mode) abort active tasks and call `release_all_inputs()` in `<50 ms`.
+  - Localhost origin & bearer-token guards on HTTP HUD, MCP HTTP, and WebSocket Brain (`127.0.0.1`).
+- **Windows Computer & App Control (`chief/executor.py`, `chief/pc_tools.py`, `chief/router.py`):**
+  - Windows UI Automation target-first center clicking (`WindowsUIABackend`) with visual-coordinate fallback and hard `IsPassword` refusal on named lookup, coordinate hit-test, and focused typing.
+  - App-first launching (installed `.exe`, UWP Store apps, Start Menu `.lnk` cache, existing-window focus deduplication) before web fallback.
+  - Local **Windows File Explorer** search & open (`Desktop`, `Downloads`, `Documents`, `Pictures`, `Videos`, `Music`, `OneDrive`, plus `search-ms:` fallback; executables highlighted safely with `/select,` instead of auto-running).
+  - Single-tab Chrome/Edge reuse (`Ctrl+L` navigation), organic YouTube watch resolution, Win32 media transport keys, WMI brightness, CoreAudio/Win32 volume & mute, and pre-filled Gmail draft composition.
+- **Voice & Speech (`chief/voice.py`):**
+  - Unbroken single-stream `sounddevice` capture, offline-first `faster-whisper` (`tiny.en` wake detector + `small.en` command/clean-dictation transcriber), and pipelined `ChiefTTS` (`en-IN-PrabhatNeural`, `Neerja`, Hindi, Telugu, and Ultron metallic DSP).
 
-## Hotkeys
-| Shortcut | Action |
+## Hotkeys & Emergency Controls
+| Control | Action |
 |---|---|
+| `Esc` twice (`2×Esc` within 1s) | Immediate emergency stop & `release_all_inputs()` from any app |
+| Physical mouse move (`>75 px`) / `(0,0)` corner | Human takeover in `drive` mode — cancels active pointer task immediately |
 | `Ctrl + Alt + U` | Show / hide Floating 3D Neural Orb |
 | `Ctrl + Shift + Space` | Open / focus Holographic Chief HUD |
 | `Ctrl + Alt + Space` | Toggle listening / interrupt Chief |
-| `Space` (in HUD) | Toggle listening / interrupt Chief |
-| `Esc` twice (`2×Esc`) | Emergency stop & release all inputs |
+
+## Known Limitations (Disclosed Honestly)
+- Some custom/GPU-rendered apps expose partial UI Automation trees and fall back to screenshot coordinates (`1600px / q85`).
+- `background` mode fails closed on Windows rather than faking background clicks that steal focus.
+- Cloud vision/chat models transmit masked screen crops or prompts to your configured provider (`GEMINI_API_KEY` / `OPENAI_API_KEY`, read only from env or Windows Credential Manager); enable `Local-Only` mode for strict zero-cloud operation.
+- CHIEF never operates across locked Windows sessions, UAC secure desktop prompts, CAPTCHAs, or password fields.

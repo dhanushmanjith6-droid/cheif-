@@ -1,20 +1,28 @@
-# Chief Public Roadmap
+# Chief Public Roadmap (Reconciled Truthful Status — CHIEF 4.0 Track)
 
-## v0.3.x (Current — Freefall Product Parity)
-- [x] Native Windows WPF companion shell (`ChiefShell.exe`, `PerMonitorV2` DPI, System Tray, click-through action overlay, Permissions Wizard, zero console window)
-- [x] Tkinter 800×500 vector drawing & animation dev console (`chief gui --dev-console`)
-- [x] All 10+ Freefall provider families via thin HTTP adapters (OpenAI, Anthropic, Gemini REST, OpenRouter, DeepSeek, Ollama, LM Studio, vLLM, OpenAI-compatible, ChatGPT Codex, `fake:demo`) + Windows Credential Manager support
-- [x] Four speed & accuracy pillars: Dual-Brain `FastRouter`/`FastDecider`, line-by-line streaming execution, 20 Hz settled-wait + 45s vision cache, and per-step `verify_state` with 1 adjusted retry
-- [x] Hands-free `"Hey Chief"` VAD wake word + global Push-to-Talk (`Ctrl+Alt+Space`) + on-device STT model manager + multilingual `stt_language` + strict loopback Local-Only Voice lock
-- [x] MCP `stdio` / bearer-HTTP server (`chief mcp`), WebSocket brain (`chief serve`), headless client (`chief client`), 6-clock `chief replay` & `chief bench`, and `@chief_tool` plugin API
-- [x] WiX MSI, MSIX manifest, Authenticode signing script, `SHA256SUMS`, PowerShell one-line installer, and WinGet manifest
+Status legend:
+- `[x]` **Shipped & Tested** in automated test suite (`tests/test_chief_v2.py`, `tests/test_phase1_control_plane.py`)
+- `[~]` **Partial** (working foundation shipped; full CHIEF 4.0 capability scheduled below)
+- `[ ]` **Planned** (not yet implemented)
 
-## v0.4.0 (Planned)
-- [ ] Full Windows UI Automation (`IUIAutomation`) element-ID `#N` table fusion in Background mode without moving cursor
-- [ ] Native ONNX Runtime GPU/DirectML acceleration for `parakeet:v3` and `whisper:turbo` on Windows
-- [ ] Built-in macro recorder ("Save repeated verified workflow as parameterized macro")
-- [ ] Signed WinGet community repository submission & automated delta updates
+---
 
-## v0.5.0 (Planned)
-- [ ] Cross-platform native companion shells on Linux (Wayland/GTK4) and macOS sharing `chief_app` + `src/freefall`
-- [ ] Sandboxed multi-agent workflow recipes (`@chief_tool` marketplace packs)
+## Baseline v3.2 + CHIEF 4.0 Phase 1 (Shipped & Verified)
+- [x] **Interaction Shell:** Ultron Crimson Holographic HUD (`chief/hud_html.py`, Edge `--app` single-window dedupe), Floating 3D Neural Orb (`ChiefOrbWidget`), System Tray (`pystray`), and Tkinter `--tk` fallback (`test_13`, `test_17`)
+- [x] **Provider Layer:** 10+ model families over persistent keep-alive HTTP/SSE (`Gemini`, `OpenAI`, `Anthropic`, `OpenRouter`, `DeepSeek`, `Ollama`, `LM Studio`, `vLLM`, `OpenAI-compatible`, `ChatGPT Codex`, `fake:demo`) with `CredReadW` / env secret loading (`test_07`, `test_10`, `test_18`)
+- [x] **Voice Pipeline:** Continuous single-stream mic listener, dual offline-first `faster-whisper` (`tiny.en` wake + `small.en` command/dictation), auto-gain, and pipelined Indian Neural + Ultron DSP `ChiefTTS` (`test_06`, `test_12`, `test_18`)
+- [x] **FastRouter & Desktop Tools:** 0 ms deterministic routing, app-first Windows UWP/Start Menu launcher with window deduplication, Windows File Explorer local file search, single-tab browser/YouTube organic playback, media/volume/brightness controls, Gmail draft composer, Paint 2D/3D & Studio SVG/Anime (`test_01`–`test_05`, `test_11`, `test_14`, `test_16`–`test_18`)
+- [x] **Windows UI Automation Target Clicking (Foundation):** `WindowsUIABackend` bounded BFS center-clicking with screenshot coordinate fallback and hard `IsPassword` refusal on named match, coordinate hit-test, and focused typing (`test_15`, `test_16`)
+- [x] **Phase 1 Control Plane & Safety Gate:** Typed `ActionRequest`/`ActionResult`/`ApprovalRequest`/`TargetRef` contracts (`chief/contracts.py`), `SessionManager` + `<1 ms` `EventBus` + `<50 ms` `StopController` (`2×Esc` & physical mouse takeover in `chief/session.py`), central `PolicyGate` + path/origin/prompt-injection guards (`chief/policy.py`), and authenticated localhost HTTP/MCP/WebSocket transports (`test_phase1_control_plane.py`)
+
+---
+
+## CHIEF 4.0 Autonomous Desktop Agent Milestones (Phases 2–9)
+- [~] **Phase 2 — Perception Service & Full UIA Adapter:** Timestamped `DesktopState` snapshots, multi-monitor/DPI metadata, compact `#id` UIA element tree serializer, UIA control patterns (`Invoke`, `Value`, `Toggle`, `Select`), and lazy `Windows.Media.Ocr` fallback
+- [~] **Phase 3 — Centralized Input Broker & Postcondition Verifier:** Single serialized `InputBroker`, configurable cursor speed, fresh-target re-resolution right before actuation, and per-step semantic `verify_postcondition()`
+- [~] **Phase 4 — Task-Graph Planner & Observe-Act-Verify Loop:** Typed `ToolRegistry`, DAG/step planner integrated with `FastRouter`, structured error taxonomy (`target_not_found`, `stale_state`, `ambiguous_result`), 1 safe idempotent retry, and truthful completion states
+- [~] **Phase 5 — Real-Time Voice/Text Collaboration:** Live voice barge-in while Chief speaks or acts, streaming partial transcripts in HUD, and mid-task plan revision (`correction` / `append` / `replace`) without losing completed steps
+- [ ] **Phase 6 — HUD Task Timeline & Click-Through Desktop Overlay:** Topmost transparent Win32 annotation overlay (UIA bounding boxes, circles, arrows, numbered badges) for **Teach Mode**, **Do Mode**, and **Confirm Mode**, plus interactive HUD Approval Cards
+- [ ] **Phase 7 — Playwright Browser Adapter, Checkpoints & Macros:** Optional Playwright DOM locator skill (`role`/`label`/`text` + origin policy), crash-resumable `TaskCheckpoint`, and semantic `MacroRecorder` with mandatory dry-run preview
+- [ ] **Phase 8 — Adversarial Safety Hardening:** End-to-end prompt-injection, stale-target, duplicate-submit, and runaway-loop circuit-breaker test suite across all transports
+- [~] **Phase 9 — Performance Profiling, Installer & Release:** Stage-by-stage p50/p95 latency benchmarks, verified WiX/MSIX clean-VM install/upgrade/rollback, and `A01`–`A18` release acceptance gates

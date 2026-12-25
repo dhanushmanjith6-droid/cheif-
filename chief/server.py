@@ -21,8 +21,10 @@ from typing import Any, Callable
 
 from . import CHIEF_VERSION
 from .executor import ChiefEngine
+from .policy import is_trusted_local_origin
 from .providers import select_best_model
 from .router import MODES
+from .storage import redact_secrets
 from .vision import active_window_title, capture_screen
 
 _WM_HOTKEY = 0x0312
@@ -195,6 +197,14 @@ class ChiefMCPServer:
                 return
 
             def do_POST(self):
+                if not is_trusted_local_origin(self.headers.get("Origin")):
+                    err = b'{"error":"untrusted_origin"}'
+                    self.send_response(403)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(err)))
+                    self.end_headers()
+                    self.wfile.write(err)
+                    return
                 length = max(0, min(int(self.headers.get("Content-Length", "0")), 1_048_576))
                 body_bytes = self.rfile.read(length) if length else b""
                 if self.headers.get("Authorization") != f"Bearer {parent.bearer_token}":
@@ -221,29 +231,89 @@ class ChiefMCPServer:
 # Local WebSocket Brain Server (`ws://127.0.0.1:8765/v1/session`)
 # ---------------------------------------------------------------------------
 class ChiefBrainServer:
-    def __init__(self, *, host: str = "127.0.0.1", port: int = 8765, mode: str = "dry-run", provider: str | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        host: str = "127.0.0.1",
+        port: int = 8765,
+        mode: str = "dry-run",
+        provider: str | None = None,
+        auth_token: str = "",
+        engine: ChiefEngine | None = None,
+    ) -> None:
         self.host = host
         self.port = port
-        self.mode = mode
+        self.mode = mode if mode in MODES else "dry-run"
         self.provider = provider or select_best_model()
-        self.engine = ChiefEngine()
+        self.auth_token = str(auth_token or "")
+        self.engine = engine or ChiefEngine()
+
+    @staticmethod
+    def _extract_ws_header(ws: Any, header_name: str) -> str:
+        req = getattr(ws, "request", None)
+        if req is not None and getattr(req, "headers", None) is not None:
+            return str(req.headers.get(header_name, "") or "")
+        hdrs = getattr(ws, "request_headers", None)
+        if hdrs is not None:
+            return str(hdrs.get(header_name, "") or "")
+        return ""
 
     async def _handler(self, ws) -> None:
+        origin = self._extract_ws_header(ws, "Origin")
+        if not is_trusted_local_origin(origin):
+            await ws.send(json.dumps({"ok": False, "error": "Untrusted Origin denied."}))
+            await ws.close()
+            return
+        hdr_auth = self._extract_ws_header(ws, "Authorization")
+        bearer_ok = bool(self.auth_token) and hdr_auth == f"Bearer {self.auth_token}"
+
         async for raw in ws:
             try:
+                if len(raw) > 262_144:
+                    await ws.send(json.dumps({"ok": False, "error": "Payload too large."}))
+                    continue
                 msg = json.loads(raw)
-                kind = str(msg.get("type", "run"))
+                if not isinstance(msg, dict):
+                    await ws.send(json.dumps({"ok": False, "error": "Expected JSON object."}))
+                    continue
+                if self.auth_token and not (bearer_ok or secrets.compare_digest(str(msg.get("token") or ""), self.auth_token)):
+                    await ws.send(json.dumps({"ok": False, "error": "Unauthorized: invalid session token."}))
+                    continue
+                kind = str(msg.get("type", "run")).lower()
                 if kind == "observe":
                     im = capture_screen()
-                    await ws.send(json.dumps({"ok": True, "mode": self.mode, "width": im.width, "height": im.height}))
+                    await ws.send(
+                        json.dumps(
+                            {
+                                "ok": True,
+                                "mode": self.mode,
+                                "width": im.width,
+                                "height": im.height,
+                                "active_window": active_window_title(),
+                                "control_plane": self.engine.session_mgr.snapshot_control_plane(),
+                            }
+                        )
+                    )
                 elif kind == "stop":
                     n = self.engine.stop()
                     await ws.send(json.dumps({"ok": True, "stopped": True, "released": n}))
-                else:
-                    res = self.engine.execute(str(msg.get("text", "")), mode=str(msg.get("mode") or self.mode), provider=self.provider)
+                elif kind == "approve":
+                    apr = self.engine.session_mgr.resolve_pending_approval(
+                        bool(msg.get("approved", False)),
+                        approval_id=str(msg.get("approval_id") or ""),
+                    )
+                    await ws.send(json.dumps({"ok": apr is not None, "decision": apr.decision if apr else "not_found"}))
+                elif kind == "run":
+                    req_mode = str(msg.get("mode") or self.mode)
+                    if req_mode not in MODES:
+                        await ws.send(json.dumps({"ok": False, "error": f"Invalid mode: {req_mode}"}))
+                        continue
+                    res = self.engine.execute(str(msg.get("text", "")), mode=req_mode, provider=self.provider)
                     await ws.send(json.dumps({"ok": res.ok, "status": res.status, "answer": res.answer, "steps": len(res.steps)}))
+                else:
+                    await ws.send(json.dumps({"ok": False, "error": f"Unknown message type: {kind}"}))
             except Exception as exc:
-                await ws.send(json.dumps({"ok": False, "error": str(exc)}))
+                await ws.send(json.dumps({"ok": False, "error": redact_secrets(str(exc))}))
 
     async def serve_forever(self) -> None:
         import websockets
@@ -253,12 +323,16 @@ class ChiefBrainServer:
 
 
 class HeadlessClient:
-    def __init__(self, url: str = "ws://127.0.0.1:8765/v1/session") -> None:
+    def __init__(self, url: str = "ws://127.0.0.1:8765/v1/session", *, auth_token: str = "") -> None:
         self.url = url
+        self.auth_token = str(auth_token or "")
 
     async def send(self, payload: dict[str, Any]) -> dict[str, Any]:
         import websockets
 
+        msg = dict(payload or {})
+        if self.auth_token and "token" not in msg:
+            msg["token"] = self.auth_token
         async with websockets.connect(self.url) as ws:
-            await ws.send(json.dumps(payload))
+            await ws.send(json.dumps(msg))
             return json.loads(await ws.recv())

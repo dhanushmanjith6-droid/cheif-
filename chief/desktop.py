@@ -43,6 +43,7 @@ from .executor import (
 )
 from .hud_html import HUD_HTML
 from .pc_tools import get_system_stats, prewarm_app_index
+from .policy import is_trusted_local_origin
 from .providers import PROVIDER_MODELS, prewarm_connections, select_best_model
 from .router import MODES
 from .server import is_autostart_enabled, set_autostart
@@ -313,6 +314,9 @@ class ChiefHUDServer:
                     self._send_json({"error": "not found"}, status=404)
 
             def do_POST(self) -> None:
+                if not is_trusted_local_origin(self.headers.get("Origin")):
+                    self._send_json({"ok": False, "error": "untrusted origin"}, status=403)
+                    return
                 path = self.path.split("?", 1)[0]
                 body = self._read_json()
                 if path == "/v1/chief/command":
@@ -325,6 +329,13 @@ class ChiefHUDServer:
                 elif path == "/v1/chief/stop":
                     app_ref.emergency_stop()
                     self._send_json({"ok": True})
+                elif path == "/v1/chief/approve":
+                    apr = app_ref.engine.session_mgr.resolve_pending_approval(
+                        bool(body.get("approved", False)),
+                        approval_id=str(body.get("approval_id") or ""),
+                    )
+                    app_ref._push_sse(force=True)
+                    self._send_json({"ok": apr is not None, "decision": apr.decision if apr else "not_found"})
                 elif path == "/v1/chief/toggle_mic":
                     app_ref.toggle_core_button()
                     self._send_json({"ok": True, "listening": bool(app_ref.settings.get("listening"))})
@@ -693,6 +704,7 @@ class ChiefDesktopApp:
             "telemetry": dict(self._telemetry),
             "reminders": self.engine.reminders.active()[:6],
             "art_version": art_v,
+            "control_plane": self.engine.session_mgr.snapshot_control_plane(),
         }
         if include_catalog:
             data["catalog"] = {
@@ -1042,6 +1054,7 @@ class ChiefDesktopApp:
         prewarm_stt()
         self.tts.prewarm_common()
         self.server.start()
+        self.engine.session_mgr.stop_controller.start_hardware_monitor()
         if open_hud_now:
             self.open_hud()
         threading.Thread(target=self._background_poll, daemon=True, name="chief-telemetry").start()
@@ -1057,6 +1070,7 @@ class ChiefDesktopApp:
     def shutdown(self) -> None:
         self.done = True
         try:
+            self.engine.session_mgr.stop_controller.stop_hardware_monitor()
             self.ears.stop()
             self.tts.stop()
             self.engine.stop()

@@ -29,7 +29,7 @@ jobs:
           CHIEF_DATA_DIR: ${{ runner.temp }}\chief_ci_data
           CHIEF_HEADLESS_CI: "1"
         run: |
-          python -m py_compile chief.py mic_test.py upgrade_chief.py chief\__init__.py chief\__main__.py chief\cli.py chief\desktop.py chief\executor.py chief\hud_html.py chief\pc_tools.py chief\providers.py chief\router.py chief\server.py chief\storage.py chief\ui.py chief\vision.py chief\voice.py tests\test_chief_v2.py
+          python -m compileall -q chief tests chief.py mic_test.py upgrade_chief.py
           python -m unittest discover -s tests -p "test_*.py" -v
 
       - name: CLI smoke verification (doctor, dry-run, replay)
