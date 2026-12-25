@@ -18,7 +18,19 @@
   - Single-use, 60-second parameter-bound `ApprovalRequest` verification for `HIGH` / `CRITICAL` actions.
   - `<untrusted_data authority="none">` framing and prompt-injection pattern detection for screen/window/web text.
 
-## 3. Ephemeral Data & Secret Flows
+## 3. Phase 2 Perception Service & Semantic UIA Adapter
+- `chief/uia_adapter.py`:
+  - Pure-Python `UIAElementNode` & `UITreeSnapshot` (never leaks raw COM objects).
+  - Ranks candidates by stable `automation_id` -> exact accessible `name` + `role` -> token overlap.
+  - Exposes `execute_pattern()` (`invoke`, `value`, `toggle`, `selection_item`, `expand`, `collapse`) with unconditional password-field refusal (`ErrorCode.BLOCKED_BY_POLICY`) and graceful UIPI `AccessDenied` handling on elevated windows.
+  - `re_resolve_fresh(TargetRef)` re-queries live UIA right before actuation so moved/disappeared elements never cause stale blind clicks (`A12`).
+- `chief/perception.py`:
+  - `get_monitors_info()`, `get_dpi_scale()`, and `get_foreground_window_info()` (title, class, PID, process, exe, modal dialog flag, monitor ID, DPI).
+  - `compute_changed_regions()` divides the `256×160` luma grid into screen tiles, returning changed bounding boxes and reusing `screenshot_ref` when static.
+  - `is_secure_or_locked_desktop()` pauses capture safely on `LockApp.exe` / `LogonUI.exe` / `consent.exe` (UAC).
+  - `PerceptionService` maintains a short-lived UIA cache (`1.2s`) that immediately invalidates on window focus change or `>=15%` screen layout shift, and runs ephemeral built-in Windows 10/11 `Windows.Media.Ocr.OcrEngine` (temp BMP unlinked in `finally:`) only when UIA is empty, custom-rendered, or access-denied.
+
+## 4. Ephemeral Data & Secret Flows
 - **Secrets:** Read strictly at call time from environment variables or Windows Credential Manager (`CredReadW` in `chief/providers.py`). Never persisted to config, history, or logs; all logs and audit events pass through `redact_secrets()` and `freefall.typed_text`.
 - **Screen & Audio:** Captured frames (`mss`) and microphone PCM buffers (`sounddevice`) stay in RAM by default (saved to disk only when the user explicitly requests a screenshot or studio artwork export). Password-manager windows are blacked out `(0, 0, 0)` prior to encoding.
 - **Cloud Providers:** Disabled completely when `session.local_only = True`; gated by `ShareConsentStore` when `enforce_cloud_consent = True`.

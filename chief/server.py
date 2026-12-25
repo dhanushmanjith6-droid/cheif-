@@ -126,6 +126,7 @@ def set_autostart(enabled: bool, repo_root: Path | None = None) -> bool:
 # ---------------------------------------------------------------------------
 MCP_TOOLS: list[dict[str, Any]] = [
     {"name": "freefall_observe", "description": "Observe current screen dimensions, active window, and mode.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "chief_get_ui_tree", "description": "Inspect timestamped DesktopState and semantic Windows UI Automation controls.", "inputSchema": {"type": "object", "properties": {"max_items": {"type": "integer"}}}},
     {"name": "freefall_run_task", "description": "Run a desktop or multi-step task in Chief.", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "mode": {"type": "string"}}, "required": ["text"]}},
     {"name": "freefall_set_mode", "description": "Switch Chief mode (drive | dry-run | guide).", "inputSchema": {"type": "object", "properties": {"mode": {"type": "string"}}, "required": ["mode"]}},
     {"name": "freefall_stop", "description": "Emergency stop all Chief actions and release inputs.", "inputSchema": {"type": "object", "properties": {}}},
@@ -158,7 +159,31 @@ class ChiefMCPServer:
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "freefall_observe":
             im = capture_screen()
-            return {"ok": True, "mode": self.mode, "provider": self.provider, "width": im.width, "height": im.height, "active_window": active_window_title()}
+            fg = self.engine.perception._window_fn()
+            return {
+                "ok": True,
+                "mode": self.mode,
+                "provider": self.provider,
+                "width": im.width,
+                "height": im.height,
+                "active_window": fg.title or active_window_title(),
+                "process_name": fg.process_name,
+                "dpi_scale": fg.dpi_scale,
+            }
+        if name == "chief_get_ui_tree":
+            max_items = max(1, min(60, int(args.get("max_items", 25) or 25)))
+            bundle = self.engine.perception.observe(include_screenshot=False, include_uia=True, run_ocr="never")
+            snap = bundle.uia_snapshot
+            return {
+                "ok": True,
+                "foreground_window": bundle.state.foreground_window,
+                "process_name": bundle.state.process_name,
+                "active_browser_tab": bundle.state.active_browser_tab,
+                "focus_ambiguous": bundle.focus_ambiguous,
+                "access_denied": bool(snap.access_denied) if snap else False,
+                "controls": snap.to_summary_dicts(max_items=max_items) if snap else [],
+                "compact": snap.format_compact(max_items=max_items) if snap else "",
+            }
         if name == "freefall_set_mode":
             m = str(args.get("mode", "")).strip()
             if m not in MODES:

@@ -55,6 +55,7 @@ from .pc_tools import (
     set_volume_percent,
     stream_conversational_reply,
 )
+from .perception import PerceptionService
 from .policy import PolicyGate, wrap_untrusted_content
 from .providers import (
     GEMINI_IMAGE_MODELS,
@@ -1823,6 +1824,7 @@ class ChiefEngine:
         policy_gate: PolicyGate | None = None,
         consent_store: ShareConsentStore | None = None,
         enforce_cloud_consent: bool = False,
+        perception: PerceptionService | None = None,
     ) -> None:
         self.history = history or HistoryStore()
         self.notes = notes or AppNotesStore()
@@ -1830,6 +1832,7 @@ class ChiefEngine:
         self.uia = uia_backend if uia_backend is not None else WindowsUIABackend()
         self.abort_event = threading.Event()
         self.session_mgr = session_mgr or SessionManager(release_inputs_fn=release_all_inputs)
+        self.perception = perception or PerceptionService(session_id=self.session_mgr.session.session_id)
         self.consent = consent_store or ShareConsentStore()
         self.policy = policy_gate or PolicyGate(
             self.session_mgr,
@@ -2421,7 +2424,17 @@ class ChiefEngine:
                     win_envelope, inj_hits = wrap_untrusted_content("active_window_title", target_window_title or "Desktop")
                     if inj_hits:
                         self.session_mgr.record_audit("prompt_injection_detected", task_id=task.task_id, risk_level="high", status="flagged", summary=", ".join(inj_hits))
-                    prompt_txt = f"Mode: {mode}\nActive window context:\n{win_envelope}\nUser Request: {sub}"
+                    uia_block = ""
+                    try:
+                        uia_snap = self.perception.uia.snapshot_window(None, timeout_s=0.35)
+                        if uia_snap.nodes or uia_snap.access_denied:
+                            uia_env, uia_inj = wrap_untrusted_content("uia_tree", uia_snap.format_compact(max_items=24))
+                            if uia_inj:
+                                self.session_mgr.record_audit("prompt_injection_detected", task_id=task.task_id, risk_level="high", status="flagged", summary=", ".join(uia_inj))
+                            uia_block = f"\nAccessible UI controls:\n{uia_env}"
+                    except Exception:
+                        uia_block = ""
+                    prompt_txt = f"Mode: {mode}\nActive window context:\n{win_envelope}{uia_block}\nUser Request: {sub}"
                     if route.hint:
                         prompt_txt += f"\nIMPORTANT: {route.hint}"
                     if app_rules:
