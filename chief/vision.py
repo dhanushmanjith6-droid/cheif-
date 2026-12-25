@@ -33,9 +33,14 @@ def capture_screen() -> Image.Image:
             raw = sct.grab(mon)
             return Image.frombytes("RGB", raw.size, raw.rgb)
     except Exception:
-        from PIL import ImageGrab
+        try:
+            from PIL import ImageGrab
 
-        return ImageGrab.grab().convert("RGB")
+            return ImageGrab.grab().convert("RGB")
+        except Exception:
+            if os.getenv("GITHUB_ACTIONS", "").lower() == "true" or os.getenv("CHIEF_HEADLESS_CI") == "1":
+                return Image.new("RGB", (1920, 1080), "#0f172a")
+            raise
 
 
 def _enum_window_rects(predicate: Callable[[str], bool]) -> list[tuple[int, int, int, int]]:

@@ -709,7 +709,9 @@ class TestChiefV2(unittest.TestCase):
             def _fake_stream(*_a, **_kw):
                 yield {"do": "click", "target": "Save", "role": "button", "x": 10, "y": 10}, "fake:demo"
 
-            with patch("chief.executor.stream_actions_with_failover", side_effect=_fake_stream), patch.object(
+            with patch("chief.executor._clear_chief_hud_for_screen_action", return_value="Notepad"), patch(
+                "chief.executor.stream_actions_with_failover", side_effect=_fake_stream
+            ), patch.object(
                 ChiefEngine, "_inject_action", side_effect=lambda act, **kw: injected.append(dict(act))
             ), patch("chief.executor.wait_until_settled", return_value=(None, 5.0, True)):
                 r_click = eng_ok.execute("click the Save button on screen", mode="drive", provider="fake:demo")
