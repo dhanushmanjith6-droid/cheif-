@@ -36,6 +36,7 @@ from .contracts import (
 from .policy import wrap_untrusted_content
 from .providers import call_with_failover
 from .router import route_step, split_commands
+from .safety_hardening import LoopCircuitBreaker, quarantine_injected_plan
 from .tools import ToolRegistry
 
 _RETRYABLE_CODES: frozenset[ErrorCode] = frozenset(
@@ -477,9 +478,17 @@ class TaskPlanner:
             raise PermissionError(reason)
 
         bundle = ctx.perception.observe(include_screenshot=False, include_uia=True, run_ocr="never")
-        win_env, _ = wrap_untrusted_content("foreground_window", bundle.state.foreground_window or "Desktop")
+        fg_raw = bundle.state.foreground_window or "Desktop"
+        win_env, win_inj = wrap_untrusted_content("foreground_window", fg_raw)
         uia_txt = bundle.uia_snapshot.format_compact(max_items=24) if bundle.uia_snapshot else ""
-        uia_env, _ = wrap_untrusted_content("uia_tree", uia_txt)
+        uia_env, uia_inj = wrap_untrusted_content("uia_tree", uia_txt)
+        if win_inj or uia_inj:
+            ctx.session_mgr.record_audit(
+                "planner_prompt_injection_detected",
+                risk_level="high",
+                status="flagged",
+                summary=", ".join([*win_inj, *uia_inj]),
+            )
         tool_list = ", ".join(self.registry.names())
         prompt = (
             f"Available tools: {tool_list}\n"
@@ -493,7 +502,16 @@ class TaskPlanner:
         else:
             raw_txt, _used = call_with_failover(model, system_instruction=TASK_PLANNER_SYSTEM, prompt=prompt, image=None)
 
-        return self.parse_llm_plan(goal, raw_txt)
+        graph = self.parse_llm_plan(goal, raw_txt)
+        safe_plan, q_reason = quarantine_injected_plan(
+            graph,
+            user_goal=goal,
+            untrusted_texts=[fg_raw, uia_txt, bundle.state.visible_text],
+        )
+        if not safe_plan:
+            ctx.session_mgr.record_audit("poisoned_plan_quarantined", risk_level="critical", status="denied", summary=q_reason)
+            raise PermissionError(q_reason)
+        return graph
 
     def parse_llm_plan(self, goal: str, raw_txt: str) -> TaskGraph:
         s = str(raw_txt or "").strip()
@@ -575,10 +593,14 @@ class ClosedLoopOrchestrator:
         planner: TaskPlanner | None = None,
         *,
         checkpoint_store: Any = None,
+        max_steps_per_task: int = 30,
+        max_identical_failures: int = 3,
     ) -> None:
         self.registry = registry
         self.planner = planner or TaskPlanner(registry)
         self.checkpoint_store = checkpoint_store
+        self.max_steps_per_task = max(3, int(max_steps_per_task))
+        self.max_identical_failures = max(2, int(max_identical_failures))
         self._rev_lock = threading.RLock()
         self._active_graph: TaskGraph | None = None
         self._active_task: TaskState | None = None
@@ -738,6 +760,10 @@ class ClosedLoopOrchestrator:
 
         last_err_code = ErrorCode.NONE
         last_err_msg = ""
+        breaker = LoopCircuitBreaker(
+            max_steps_per_task=self.max_steps_per_task,
+            max_identical_failures=self.max_identical_failures,
+        )
 
         try:
             idx = 0
@@ -784,16 +810,42 @@ class ClosedLoopOrchestrator:
                     idx += 1
                     continue
 
-                # 3) Execute step with bounded idempotent recovery
+                # 3) Runaway-loop circuit breaker check + execute step with bounded idempotent recovery
+                trip_pre = breaker.before_step()
+                if trip_pre.tripped:
+                    with self._rev_lock:
+                        node.status = "blocked"
+                        for rem in graph.nodes[idx + 1 :]:
+                            if rem.status == "queued":
+                                rem.status = "skipped"
+                    last_err_code = trip_pre.error_code
+                    last_err_msg = trip_pre.reason
+                    sm.record_audit("circuit_breaker_tripped", task_id=task.task_id, risk_level="high", status="denied", summary=trip_pre.reason)
+                    break
+
                 with self._rev_lock:
                     node.status = "active"
                 if self.checkpoint_store is not None:
                     self.checkpoint_store.save(task.task_id, graph, mode=mode, status="acting")
                 self._execute_node_with_recovery(node, task=task, mode=mode)
+                trip_post = breaker.record_outcome(
+                    node.tool_name,
+                    node.parameters,
+                    succeeded=node.status in ("verified", "attempted_unverified", "dry_run"),
+                )
                 with self._rev_lock:
                     task.steps = graph.to_plan_steps(self.registry)
                 if self.checkpoint_store is not None:
                     self.checkpoint_store.save(task.task_id, graph, mode=mode, status="in_progress")
+                if trip_post.tripped:
+                    with self._rev_lock:
+                        for rem in graph.nodes[idx + 1 :]:
+                            if rem.status == "queued":
+                                rem.status = "skipped"
+                    last_err_code = trip_post.error_code
+                    last_err_msg = trip_post.reason
+                    sm.record_audit("circuit_breaker_tripped", task_id=task.task_id, risk_level="high", status="denied", summary=trip_post.reason)
+                    break
                 sm.bus.publish(
                     "step_updated",
                     {

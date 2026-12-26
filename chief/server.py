@@ -249,6 +249,8 @@ class ChiefMCPServer:
                 return
 
             def do_POST(self):
+                length = max(0, min(int(self.headers.get("Content-Length", "0")), 1_048_576))
+                body_bytes = self.rfile.read(length) if length else b""
                 if not is_trusted_local_origin(self.headers.get("Origin")):
                     err = b'{"error":"untrusted_origin"}'
                     self.send_response(403)
@@ -257,8 +259,6 @@ class ChiefMCPServer:
                     self.end_headers()
                     self.wfile.write(err)
                     return
-                length = max(0, min(int(self.headers.get("Content-Length", "0")), 1_048_576))
-                body_bytes = self.rfile.read(length) if length else b""
                 if self.headers.get("Authorization") != f"Bearer {parent.bearer_token}":
                     err = b'{"error":"unauthorized"}'
                     self.send_response(401)

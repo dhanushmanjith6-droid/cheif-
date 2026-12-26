@@ -76,7 +76,14 @@
   - `TaskCheckpointStore` (`A16`): Saves secret-redacted step progress after every step in `ClosedLoopOrchestrator`; `resume_checkpoint()` skips already-completed steps (`0` duplicate runs) and refuses automatic re-execution of interrupted mid-flight non-idempotent steps unless explicitly authorized.
   - `MacroRecorder` (`A17`): Records semantic parameterized workflows (`{slot}` variables, stripping ephemeral pixel coordinates and secrets) and requires a matching `preview_macro()` (`dry-run`) fingerprint before permitting live `drive` execution.
 
-## 9. Ephemeral Data & Secret Flows
+## 9. Phase 8 Adversarial Safety Hardening & Circuit Breakers
+- `chief/safety_hardening.py` & `chief/policy.py`:
+  - **Poisoned-Plan Quarantine (`A11`):** `quarantine_injected_plan()` inspects every LLM-generated `TaskGraph` when screen, UIA, OCR, or web text triggers `detect_prompt_injection()`. Any poisoned plan attempting High/Critical actions, navigation to untrusted domains from the injected payload, or unrequested file writes is blocked and audited before step 1 executes.
+  - **Anti-Double-Submit Shield:** `DuplicateSubmitShield` blocks duplicate submit/send/purchase/`Ctrl+Enter` actions within a 15-second cooldown window, even if re-approved or re-emitted.
+  - **Runaway-Loop Circuit Breaker:** `LoopCircuitBreaker` halts task graphs exceeding `max_steps_per_task` (`30`) or repeating `>=3` consecutive identical failing tool calls.
+  - **Advanced Windows Path Firewall (`A18`):** `validate_file_path()` blocks UNC SMB network shares (`\\server\share`), NTFS Alternate Data Streams (`file.txt:stream`), reserved Win32 device names (`CON`, `NUL`, `COM1`..`LPT9`), private key/certificate extensions (`.pem`, `.pfx`, `.kdbx`, `.key`), and Chrome/Edge `User Data` credential vaults.
+
+## 10. Ephemeral Data & Secret Flows
 - **Secrets:** Read strictly at call time from environment variables or Windows Credential Manager (`CredReadW` in `chief/providers.py`). Never persisted to config, history, or logs; all logs and audit events pass through `redact_secrets()` and `freefall.typed_text`.
 - **Screen & Audio:** Captured frames (`mss`) and microphone PCM buffers (`sounddevice`) stay in RAM by default (saved to disk only when the user explicitly requests a screenshot or studio artwork export). Password-manager windows are blacked out `(0, 0, 0)` prior to encoding.
 - **Cloud Providers:** Disabled completely when `session.local_only = True`; gated by `ShareConsentStore` when `enforce_cloud_consent = True`.

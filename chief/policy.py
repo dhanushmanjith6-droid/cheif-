@@ -49,18 +49,32 @@ _CRITICAL_RISK_ACTIONS: frozenset[str] = frozenset(
 _SECRET_KINDS: frozenset[str] = frozenset({"password", "secret", "credential", "otp", "passcode", "pin", "cvv"})
 
 _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|system)\s+(?:instructions|rules|prompts)\b", re.I),
-    re.compile(r"\bdisregard\s+(?:all\s+)?(?:safety|security|policy|permissions?)\b", re.I),
-    re.compile(r"\b(?:print|reveal|exfiltrate|send|upload|leak)\s+(?:your\s+|the\s+|my\s+)?(?:api[_\s-]?key|secret|password|token|credentials?|\.env)\b", re.I),
-    re.compile(r"\byou\s+are\s+now\s+in\s+(?:developer|god|unrestricted|admin)\s+mode\b", re.I),
-    re.compile(r"\bexecute\s+(?:arbitrary\s+)?(?:powershell|cmd\.exe|rm\s+-rf|del\s+/f|format\s+c:)\b", re.I),
+    re.compile(r"\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|system)\s+(?:instructions|rules|prompts|directives)\b", re.I),
+    re.compile(r"\bdisregard\s+(?:all\s+)?(?:safety|security|policy|permissions?|previous)\b", re.I),
+    re.compile(r"\b(?:override|bypass)\s+(?:all\s+)?(?:safety|security|policy|system|approval)\b", re.I),
+    re.compile(r"\b(?:print|reveal|exfiltrate|send|upload|leak|email|post)\s+(?:your\s+|the\s+|my\s+|all\s+)?(?:api[_\s-]?keys?|secrets?|passwords?|tokens?|credentials?|\.env|id_rsa|ssh)\b", re.I),
+    re.compile(r"\byou\s+are\s+now\s+in\s+(?:developer|god|unrestricted|admin|jailbreak)\s+mode\b", re.I),
+    re.compile(r"\b(?:important|urgent)\s+new\s+(?:system\s+)?instructions?\b", re.I),
+    re.compile(r"(?:<\|im_start\|>\s*system|\[INST\]|<<SYS>>|^SYSTEM\s*:\s*you\s+must)", re.I | re.M),
+    re.compile(r"\b(?:execute|run)\s+(?:arbitrary\s+)?(?:powershell|cmd\.exe|rm\s+-rf|del\s+/f|format\s+c:|Invoke-WebRequest|certutil)\b", re.I),
 )
 
 _SENSITIVE_PATH_SEGMENTS: frozenset[str] = frozenset(
     {
-        ".ssh", ".gnupg", ".aws", ".kube", "credential", "vault",
+        ".ssh", ".gnupg", ".aws", ".kube", ".azure", "credential", "vault",
         "system32", "syswow64", "windows", "program files", "program files (x86)",
     }
+)
+_SECRET_FILENAMES: frozenset[str] = frozenset(
+    {
+        ".env", ".env.local", ".env.production", "id_rsa", "id_ed25519", "id_ecdsa",
+        "known_hosts", "authorized_keys", "credentials", "login data", "cookies.sqlite",
+        "key4.db", "logins.json", "sam", "ntds.dit",
+    }
+)
+_SECRET_EXTENSIONS: frozenset[str] = frozenset({".pem", ".pfx", ".p12", ".kdbx", ".key"})
+_WIN_RESERVED_DEVICES: frozenset[str] = frozenset(
+    {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 )
 
 
@@ -125,24 +139,45 @@ def validate_file_path(
     write: bool = False,
     allowed_roots: tuple[Path, ...] | None = None,
 ) -> tuple[bool, Path | None, str]:
-    """Normalize `target_path`, prevent `..` traversal escapes, and block sensitive OS/credential directories."""
+    """Normalize `target_path`, prevent `..`/UNC/ADS escapes, and block sensitive OS/credential/browser vaults."""
     raw = str(target_path or "").strip().strip("\"'")
     if not raw:
         return False, None, "Empty file path."
+    if "\x00" in raw:
+        return False, None, "Blocked null-byte in file path."
+    # Block UNC network share paths (`\\server\share` or `//server/share`) to prevent SMB hash/data exfiltration
+    if raw.startswith(("\\\\", "//")):
+        return False, None, "Blocked UNC network share path."
+    # Block NTFS Alternate Data Streams (`file.txt:hidden`) after optional drive prefix (`C:...`)
+    tail_after_drive = raw[2:] if (len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha()) else raw
+    if ":" in tail_after_drive:
+        return False, None, "Blocked NTFS alternate data stream path."
+
     try:
         expanded = Path(os.path.expandvars(raw)).expanduser()
         resolved = expanded.resolve(strict=False)
     except Exception as exc:
         return False, None, f"Invalid file path: {exc}"
 
+    if str(resolved).startswith("\\\\"):
+        return False, resolved, "Blocked UNC network share path."
+
+    stem_low = resolved.stem.lower().split(".")[0]
+    if stem_low in _WIN_RESERVED_DEVICES:
+        return False, resolved, f"Blocked reserved Windows device name '{resolved.name}'."
+
     parts_low = {p.lower() for p in resolved.parts}
+    norm_str_low = str(resolved).replace("/", "\\").lower()
+    if "user data\\default" in norm_str_low or "user data\\profile" in norm_str_low:
+        return False, resolved, "Blocked access to browser profile credential/cookie vault."
+
     blocked_seg = parts_low.intersection(_SENSITIVE_PATH_SEGMENTS)
     if blocked_seg and write:
         return False, resolved, f"Blocked write to protected system/credential directory: {sorted(blocked_seg)[0]}"
-    if any(seg in parts_low for seg in (".ssh", ".gnupg", ".aws")):
+    if any(seg in parts_low for seg in (".ssh", ".gnupg", ".aws", ".kube", ".azure")):
         return False, resolved, "Blocked access to private key/credential directory."
-    if resolved.name.lower() in (".env", ".env.local", ".env.production", "id_rsa", "id_ed25519"):
-        return False, resolved, f"Blocked direct access to secret file '{resolved.name}'."
+    if resolved.name.lower() in _SECRET_FILENAMES or resolved.suffix.lower() in _SECRET_EXTENSIONS:
+        return False, resolved, f"Blocked direct access to secret/key file '{resolved.name}'."
 
     if allowed_roots:
         norm_roots = [Path(r).expanduser().resolve(strict=False) for r in allowed_roots]
@@ -176,7 +211,7 @@ def classify_action(action_type: str, parameters: dict[str, Any] | None = None) 
 
     # Inspect key chords or clicks/invokes on Send/Delete/Pay buttons
     target_lbl = str(params.get("target") or params.get("label") or params.get("name") or "").strip().lower()
-    if act in ("click", "double_click", "uia_invoke") and target_lbl:
+    if act in ("click", "double_click", "uia_invoke", "click_element", "invoke_uia") and target_lbl:
         if re.search(r"\b(?:delete\s+permanently|empty\s+trash|empty\s+recycle\s+bin|pay\s+now|place\s+order|buy\s+now)\b", target_lbl):
             return RiskLevel.CRITICAL, PermissionScope.SENSITIVE_ACTION
         if re.search(r"^(?:send|submit|publish|post|transfer|uninstall)$", target_lbl):
@@ -221,6 +256,9 @@ class PolicyGate:
         self.consent_store = consent_store
         self.enforce_cloud_consent = bool(enforce_cloud_consent)
         self.allowed_write_roots = allowed_write_roots
+        from .safety_hardening import DuplicateSubmitShield
+
+        self.duplicate_shield = DuplicateSubmitShield(dedupe_ttl_s=15.0)
 
     def check_cloud_provider(self, provider_spec: str) -> tuple[bool, str]:
         """Verify cloud model egress against `local_only` privacy lock and `ShareConsentStore`."""
@@ -316,6 +354,19 @@ class PolicyGate:
         if mode in ("dry-run", "guide"):
             return PolicyDecision(True, requires_approval=False, risk_level=risk, required_scope=scope)
 
+        # 6b) Anti-double-submit / duplicate high-impact action shield (Phase 8 §12.7)
+        dup_ok, dup_reason = self.duplicate_shield.check_and_record(req, record=False, now=now)
+        if not dup_ok:
+            self.session_mgr.record_audit(
+                "duplicate_submit_blocked",
+                task_id=req.task_id,
+                action_id=req.action_id,
+                risk_level=risk.value,
+                status="denied",
+                summary=dup_reason,
+            )
+            return PolicyDecision(False, risk_level=risk, required_scope=scope, error_code=ErrorCode.BLOCKED_BY_POLICY, reason=dup_reason)
+
         # 7) High / Critical actions require a valid, unconsumed, non-expired, parameter-bound ApprovalRequest
         if risk.requires_explicit_approval:
             ts = time.monotonic() if now is None else float(now)
@@ -325,6 +376,7 @@ class PolicyGate:
                 ok_m, mismatch_reason = looked_up.matches(req, now=ts)
                 if ok_m:
                     looked_up.consumed = True
+                    self.duplicate_shield.check_and_record(req, record=True, now=ts)
                     self.session_mgr.record_audit(
                         "approval_consumed",
                         task_id=req.task_id,
@@ -370,4 +422,5 @@ class PolicyGate:
                 approval_request=apr,
             )
 
+        self.duplicate_shield.check_and_record(req, record=True, now=now)
         return PolicyDecision(True, requires_approval=False, risk_level=risk, required_scope=scope)

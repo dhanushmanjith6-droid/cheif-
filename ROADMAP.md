@@ -1,13 +1,13 @@
 # Chief Public Roadmap (Reconciled Truthful Status — CHIEF 4.0 Track)
 
 Status legend:
-- `[x]` **Shipped & Tested** in automated test suite (`tests/test_chief_v2.py`, `tests/test_phase1_control_plane.py`, `tests/test_phase2_perception_uia.py`, `tests/test_phase3_broker_verifier.py`, `tests/test_phase4_tools_planner.py`, `tests/test_phase5_voice_collaboration.py`, `tests/test_phase6_overlay_hud.py`, `tests/test_phase7_browser_checkpoints_macros.py`)
+- `[x]` **Shipped & Tested** in automated test suite (`tests/test_chief_v2.py`, `tests/test_phase1_control_plane.py`, `tests/test_phase2_perception_uia.py`, `tests/test_phase3_broker_verifier.py`, `tests/test_phase4_tools_planner.py`, `tests/test_phase5_voice_collaboration.py`, `tests/test_phase6_overlay_hud.py`, `tests/test_phase7_browser_checkpoints_macros.py`, `tests/test_phase8_adversarial_hardening.py`)
 - `[~]` **Partial** (working foundation shipped; full CHIEF 4.0 capability scheduled below)
 - `[ ]` **Planned** (not yet implemented)
 
 ---
 
-## Baseline v3.2 + CHIEF 4.0 Phases 1–7 (Shipped & Verified)
+## Baseline v3.2 + CHIEF 4.0 Phases 1–8 (Shipped & Verified)
 - [x] **Interaction Shell:** Ultron Crimson Holographic HUD (`chief/hud_html.py`, Edge `--app` single-window dedupe), Floating 3D Neural Orb (`ChiefOrbWidget`), System Tray (`pystray`), and Tkinter `--tk` fallback (`test_13`, `test_17`)
 - [x] **Provider Layer:** 10+ model families over persistent keep-alive HTTP/SSE (`Gemini`, `OpenAI`, `Anthropic`, `OpenRouter`, `DeepSeek`, `Ollama`, `LM Studio`, `vLLM`, `OpenAI-compatible`, `ChatGPT Codex`, `fake:demo`) with `CredReadW` / env secret loading (`test_07`, `test_10`, `test_18`)
 - [x] **Voice Pipeline:** Continuous single-stream mic listener, dual offline-first `faster-whisper` (`tiny.en` wake + `small.en` command/dictation), auto-gain, and pipelined Indian Neural + Ultron DSP `ChiefTTS` (`test_06`, `test_12`, `test_18`)
@@ -20,9 +20,9 @@ Status legend:
 - [x] **Phase 5 — Real-Time Voice/Text Collaboration:** Live voice barge-in during TTS/execution with speaker anti-echo token-overlap rejection (`is_speaker_self_echo`, `evaluate_barge_in` in `chief/voice.py`), streaming partial live transcripts (`transcript_partial`) & unified voice/text `TurnRecord` session state (`chief/session.py`), and thread-safe in-flight mid-task plan revision (`append` / `correction` / `replace` / `stop` in `chief/planner.py`) preserving 100% of completed steps (`test_phase5_voice_collaboration.py`)
 - [x] **Phase 6 — HUD Task Timeline, Interactive Approval Cards & Click-Through Desktop Overlay:** Click-through Win32 annotation overlay (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE` + `WDA_EXCLUDEFROMCAPTURE` in `chief/overlay.py`) rendering boxes, target circles, directional arrows, and numbered badges across **Teach Mode** (`A10`), **Do Mode**, and **Confirm Mode**, plus Ultron HUD live Task Timeline, Pause/Resume task gate, Pointer Speed & Local-Only controls, and single-use Approval Cards (`chief/hud_html.py`, `chief/desktop.py`, `test_phase6_overlay_hud.py`)
 - [x] **Phase 7 — Optional Playwright Browser Adapter, Crash-Resumable Checkpoints & Semantic Macros:** Optional Playwright DOM locator & cited web research adapter (`role`/`label`/`placeholder`/`text`/`test_id`, `http`/`https` origin + Local-Only policy, DOM password/CVV/purchase shield, and `<untrusted_data>` cited Markdown briefs in `chief/browser_pw.py`, `A04`), secret-scrubbed `TaskCheckpointStore` resuming interrupted plans without repeating completed steps or double-running non-idempotent inputs (`A16`), and parameterized semantic `MacroRecorder` enforcing mandatory `dry-run` preview before live execution (`chief/macros.py`, `A17`, `test_phase7_browser_checkpoints_macros.py`)
+- [x] **Phase 8 — Adversarial Safety Hardening & Circuit Breakers:** Poisoned-screen/web LLM plan quarantine (`quarantine_injected_plan` in `chief/safety_hardening.py`, `A11`), anti-double-submit cooldown guard (`DuplicateSubmitShield`), runaway-step & repeated-failure `LoopCircuitBreaker`, and hardened UNC / NTFS ADS / reserved-device / browser-vault file-path boundaries (`chief/policy.py`, `A14`, `A15`, `A18`, `test_phase8_adversarial_hardening.py`)
 
 ---
 
-## CHIEF 4.0 Autonomous Desktop Agent Milestones (Phases 8–9)
-- [ ] **Phase 8 — Adversarial Safety Hardening:** End-to-end prompt-injection, stale-target, duplicate-submit, and runaway-loop circuit-breaker test suite across all transports
+## CHIEF 4.0 Autonomous Desktop Agent Milestones (Phase 9)
 - [~] **Phase 9 — Performance Profiling, Installer & Release:** Stage-by-stage p50/p95 latency benchmarks, verified WiX/MSIX clean-VM install/upgrade/rollback, and `A01`–`A18` release acceptance gates
