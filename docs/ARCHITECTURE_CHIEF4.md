@@ -30,7 +30,21 @@
   - `is_secure_or_locked_desktop()` pauses capture safely on `LockApp.exe` / `LogonUI.exe` / `consent.exe` (UAC).
   - `PerceptionService` maintains a short-lived UIA cache (`1.2s`) that immediately invalidates on window focus change or `>=15%` screen layout shift, and runs ephemeral built-in Windows 10/11 `Windows.Media.Ocr.OcrEngine` (temp BMP unlinked in `finally:`) only when UIA is empty, custom-rendered, or access-denied.
 
-## 4. Ephemeral Data & Secret Flows
+## 4. Phase 3 Centralized InputBroker, Safe App Adapters & PostconditionVerifier
+- `chief/input_broker.py`:
+  - `InputBroker`: Single serialized OS actuation layer guarded by `SessionManager.action_lock` and `StopController`.
+  - **Execution Hierarchy:** (1) Native UIA semantic patterns (`uia_invoke`, `set_value`, `toggle`, `select_item`, or `prefer_uia_invoke` on clicks), (2) fresh live UIA center re-resolution (`re_resolve_fresh`) right before moving the cursor (preventing stale clicks on moved/closed controls), (3) verified fallback/OCR coordinates with pre-click password hit-testing.
+  - **Interruptible Smooth Pointer Profiles:** `SPEED_PROFILES` (`instant`, `fast`, `balanced`, `slow`, `teach`) step through incremental waypoints checking `CancellationToken` and physical human mouse takeover at every waypoint, emitting `pointer_ownership` events on `EventBus`, and calling `driver.release_all()` in `finally:` on abort/error.
+  - **Pre-Type Guards:** Blocks typing while `Ctrl`/`Alt` modifiers are held and verifies focused element is never a password/credential control.
+  - **Safe Deterministic Windows Adapters:**
+    - `TextWorkspaceAdapter`: Creates, writes, appends, and reads UTF-8 documents strictly inside an approved workspace root via `validate_file_path` (avoiding brittle blind typing).
+    - `WindowLayoutAdapter`: Snapshots, moves/resizes, and restores top-level Win32 window placements.
+    - `SettingsAdapter`: Launches safe `ms-settings:` deep-link URIs without registry or elevated shell mutations.
+- `chief/verifier.py`:
+  - `PostconditionVerifier`: Evaluates observable postconditions (`file_exists`, `file_contains`, `uia_element_present`, `uia_element_absent`, `window_title_contains`, `process_active`, `window_bounds_near`, `screen_changed`) with bounded cancellation-aware polling.
+  - Enforces truthful outcome classification: returns `ResultTruth.VERIFIED` only when observed evidence matches, `ResultTruth.ATTEMPTED_UNVERIFIED` when no postcondition was declared, and `ResultTruth.FAILED` with structured `ErrorCode` (`TIMEOUT` / `TARGET_NOT_FOUND` / `CANCELLED`) when unmet.
+
+## 5. Ephemeral Data & Secret Flows
 - **Secrets:** Read strictly at call time from environment variables or Windows Credential Manager (`CredReadW` in `chief/providers.py`). Never persisted to config, history, or logs; all logs and audit events pass through `redact_secrets()` and `freefall.typed_text`.
 - **Screen & Audio:** Captured frames (`mss`) and microphone PCM buffers (`sounddevice`) stay in RAM by default (saved to disk only when the user explicitly requests a screenshot or studio artwork export). Password-manager windows are blacked out `(0, 0, 0)` prior to encoding.
 - **Cloud Providers:** Disabled completely when `session.local_only = True`; gated by `ShareConsentStore` when `enforce_cloud_consent = True`.

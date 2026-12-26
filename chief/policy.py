@@ -174,9 +174,9 @@ def classify_action(action_type: str, parameters: dict[str, Any] | None = None) 
     if act in _HIGH_RISK_ACTIONS:
         return RiskLevel.HIGH, PermissionScope.SENSITIVE_ACTION
 
-    # Inspect key chords or clicks on Send/Delete/Pay buttons
+    # Inspect key chords or clicks/invokes on Send/Delete/Pay buttons
     target_lbl = str(params.get("target") or params.get("label") or params.get("name") or "").strip().lower()
-    if act in ("click", "double_click") and target_lbl:
+    if act in ("click", "double_click", "uia_invoke") and target_lbl:
         if re.search(r"\b(?:delete\s+permanently|empty\s+trash|empty\s+recycle\s+bin|pay\s+now|place\s+order|buy\s+now)\b", target_lbl):
             return RiskLevel.CRITICAL, PermissionScope.SENSITIVE_ACTION
         if re.search(r"^(?:send|submit|publish|post|transfer|uninstall)$", target_lbl):
@@ -201,7 +201,7 @@ def classify_action(action_type: str, parameters: dict[str, Any] | None = None) 
     if act == "mail_compose":
         # Pre-filled Gmail draft (does NOT auto-send; user clicks Send) -> LOW risk
         return RiskLevel.LOW, PermissionScope.BROWSER_NET
-    if act in ("type", "drag", "brightness_set", "brightness_up", "brightness_down", "volume_set"):
+    if act in ("type", "type_text", "set_value", "drag", "brightness_set", "brightness_up", "brightness_down", "volume_set"):
         return RiskLevel.MEDIUM, PermissionScope.CONTROL_UI
     return RiskLevel.LOW, PermissionScope.CONTROL_UI
 

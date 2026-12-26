@@ -42,6 +42,7 @@ from .executor import (
     paste_image_into_paint3d,
 )
 from .hud_html import HUD_HTML
+from .input_broker import SPEED_PROFILES
 from .pc_tools import get_system_stats, prewarm_app_index
 from .policy import is_trusted_local_origin
 from .providers import PROVIDER_MODELS, prewarm_connections, select_best_model
@@ -62,6 +63,7 @@ _DEFAULTS: dict[str, Any] = {
     "speak": True,
     "widget": True,
     "mode": "drive",
+    "mouse_speed": "balanced",
     "model": "",
     "voice": "Indian Male (Prabhat)",
     "mic": "",
@@ -589,7 +591,11 @@ class ChiefDesktopApp:
         self.settings = load_desktop_settings(self._settings_path)
         self.history = HistoryStore(history_dir) if history_dir is not None else HistoryStore()
         self.logger = RotatingLog()
-        self.engine = ChiefEngine(history=self.history, logger=self.logger)
+        self.engine = ChiefEngine(
+            history=self.history,
+            logger=self.logger,
+            mouse_speed=str(self.settings.get("mouse_speed", "balanced")),
+        )
 
         self.state = "starting"
         self.level = 0.0
@@ -709,6 +715,7 @@ class ChiefDesktopApp:
         if include_catalog:
             data["catalog"] = {
                 "modes": list(MODES),
+                "speeds": list(SPEED_PROFILES.keys()),
                 "models": list(PROVIDER_MODELS),
                 "voices": list(INDIAN_VOICES.keys()),
                 "mics": list_mics(),
@@ -732,6 +739,11 @@ class ChiefDesktopApp:
 
         if "voice" in patch:
             self.tts.set_voice(str(self.settings["voice"]))
+        if "mouse_speed" in patch:
+            norm_spd = self.engine.input_broker.set_speed_profile(str(self.settings.get("mouse_speed", "balanced")))
+            if self.settings.get("mouse_speed") != norm_spd:
+                self.settings["mouse_speed"] = norm_spd
+                save_desktop_settings(self.settings, self._settings_path)
         if "speak" in patch:
             self.tts.enabled = bool(self.settings["speak"])
             if not self.tts.enabled:

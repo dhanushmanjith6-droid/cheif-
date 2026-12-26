@@ -33,7 +33,8 @@ from PIL import Image, ImageDraw
 
 from freefall import typed_text
 
-from .contracts import ActionRequest, ActionResult, ErrorCode, ResultTruth
+from .contracts import ActionRequest, ActionResult, ErrorCode, ResultTruth, TargetRef
+from .input_broker import SPEED_PROFILES, InputBroker
 from .pc_tools import (
     MemoryStore,
     ReminderStore,
@@ -78,6 +79,7 @@ from .storage import (
     TaskRecord,
     redact_secrets,
 )
+from .verifier import PostconditionVerifier
 from .vision import (
     FrameGate,
     active_window_title,
@@ -1825,6 +1827,9 @@ class ChiefEngine:
         consent_store: ShareConsentStore | None = None,
         enforce_cloud_consent: bool = False,
         perception: PerceptionService | None = None,
+        input_broker: InputBroker | None = None,
+        verifier: PostconditionVerifier | None = None,
+        mouse_speed: str = "balanced",
     ) -> None:
         self.history = history or HistoryStore()
         self.notes = notes or AppNotesStore()
@@ -1833,6 +1838,14 @@ class ChiefEngine:
         self.abort_event = threading.Event()
         self.session_mgr = session_mgr or SessionManager(release_inputs_fn=release_all_inputs)
         self.perception = perception or PerceptionService(session_id=self.session_mgr.session.session_id)
+        self.input_broker = input_broker or InputBroker(
+            self.session_mgr,
+            uia_adapter=self.perception.uia,
+            speed_profile=mouse_speed if mouse_speed in SPEED_PROFILES else "balanced",
+            focused_inspector=getattr(self.uia, "inspect_focused", None),
+            point_inspector=getattr(self.uia, "inspect_point", None),
+        )
+        self.verifier = verifier or PostconditionVerifier(self.perception)
         self.consent = consent_store or ShareConsentStore()
         self.policy = policy_gate or PolicyGate(
             self.session_mgr,
@@ -2302,9 +2315,18 @@ class ChiefEngine:
                     do_kind = str(exec_act.get("do", "")).lower()
 
                     # Central Phase 1 PolicyGate pre-check (risk, scopes, local-only, stale target, approvals)
+                    tref_obj = exec_act.get("target_ref") if isinstance(exec_act.get("target_ref"), TargetRef) else None
+                    raw_expect = exec_act.get("expect") if "expect" in exec_act else exec_act.get("expected_postcondition")
+                    expect_str = (
+                        str(raw_expect)
+                        if isinstance(raw_expect, str)
+                        else (json.dumps(raw_expect, default=str) if raw_expect else "")
+                    )
                     act_req = ActionRequest(
                         action_type=do_kind,
                         parameters=exec_act,
+                        target_ref=tref_obj,
+                        expected_postcondition=expect_str,
                         session_id=self.session_mgr.session.session_id,
                         task_id=task.task_id,
                         approval_id=str(exec_act.get("_approval_id") or ""),
@@ -2319,7 +2341,7 @@ class ChiefEngine:
                         return False
 
                     # UI Automation target-first resolution + password guard for clicks
-                    if do_kind in ("click", "double_click", "right_click"):
+                    if do_kind in ("click", "double_click", "right_click") and tref_obj is None:
                         res = resolve_click_action(
                             exec_act,
                             sw=sw_w,
@@ -2349,7 +2371,7 @@ class ChiefEngine:
                             steps.append(self.history.make_step(exec_act, status="denied", timing=StepTiming(see_ms=see_ms, think_ms=step_think_ms), note=reason))
                             return False
                         # Never type into a focused password field (Windows UI Automation check)
-                        if do_kind == "type":
+                        if do_kind in ("type", "type_text"):
                             focused = self.uia.inspect_focused()
                             if is_password_uia_target(focused):
                                 reason = "Refused to type into a password field (Windows UI Automation)."
@@ -2370,32 +2392,111 @@ class ChiefEngine:
                         return True
                     t_a = time.monotonic()
                     self.session_mgr.set_state("acting", detail=do_kind)
-                    with self.session_mgr.action_lock:
-                        if self.abort_event.is_set() or task.cancel_token.is_cancelled or self.session_mgr.stop_controller.check_human_takeover():
-                            status = "stopped"
+                    broker_res: ActionResult | None = None
+                    inject_is_patched = self._inject_action is not _DEFAULT_INJECT_ACTION
+                    if not inject_is_patched and do_kind in _BROKER_ACTION_TYPES:
+                        broker_res = self.input_broker.execute(act_req)
+                        if broker_res.status in ("denied", "cancelled", "failed"):
+                            status = (
+                                "denied"
+                                if broker_res.status == "denied"
+                                else ("stopped" if broker_res.status == "cancelled" else "error")
+                            )
+                            err_msg = broker_res.error_message or f"Action '{do_kind}' {broker_res.status}."
+                            _log(f"[{broker_res.status}] {err_msg}")
+                            self.session_mgr.record_audit(
+                                f"broker_{broker_res.status}",
+                                task_id=task.task_id,
+                                action_id=act_req.action_id,
+                                trace_id=broker_res.trace_id,
+                                risk_level=act_req.risk_level.value,
+                                status=broker_res.status,
+                                summary=err_msg,
+                            )
+                            step_st = "denied" if broker_res.status == "denied" else "error"
+                            steps.append(
+                                self.history.make_step(
+                                    exec_act,
+                                    status=step_st,
+                                    timing=StepTiming(see_ms=see_ms, think_ms=step_think_ms, act_ms=broker_res.duration_ms),
+                                    note=err_msg,
+                                )
+                            )
                             return False
-                        self._inject_action(
-                            exec_act,
-                            has_more=(idx < len(subtasks)),
-                            uia_backend=self.uia,
-                            stop_controller=self.session_mgr.stop_controller,
-                        )
+                    else:
+                        with self.session_mgr.action_lock:
+                            if self.abort_event.is_set() or task.cancel_token.is_cancelled or self.session_mgr.stop_controller.check_human_takeover():
+                                status = "stopped"
+                                return False
+                            self._inject_action(
+                                exec_act,
+                                has_more=(idx < len(subtasks)),
+                                uia_backend=self.uia,
+                                stop_controller=self.session_mgr.stop_controller,
+                            )
                     act_ms = (time.monotonic() - t_a) * 1000.0
                     app_ms = 0.0
                     changed_obs = False
                     if settle_after and shot is not None:
                         self.session_mgr.set_state("verifying", detail=do_kind)
                         _, app_ms, changed_obs = wait_until_settled(shot, abort_event=self.abort_event)
+
+                    check_ms = 0.0
+                    if raw_expect:
+                        self.session_mgr.set_state("verifying", detail=do_kind)
+                        ver_timeout = int(exec_act.get("verify_timeout_ms", 1600))
+                        ver = self.verifier.verify(
+                            raw_expect,
+                            before_image=shot,
+                            timeout_ms=ver_timeout,
+                            cancel_token=task.cancel_token,
+                        )
+                        check_ms = ver.elapsed_ms
+                        if not ver.verified:
+                            status = "stopped" if ver.error_code == ErrorCode.CANCELLED else "error"
+                            err_msg = f"Postcondition failed: {ver.evidence}"
+                            _log(f"[verify-failed] {ver.evidence}")
+                            self.session_mgr.record_audit(
+                                "postcondition_failed",
+                                task_id=task.task_id,
+                                action_id=act_req.action_id,
+                                risk_level=act_req.risk_level.value,
+                                status="failed",
+                                summary=err_msg,
+                            )
+                            steps.append(
+                                self.history.make_step(
+                                    exec_act,
+                                    status="error",
+                                    timing=StepTiming(see_ms=see_ms, think_ms=step_think_ms, act_ms=act_ms, app_ms=app_ms, check_ms=check_ms),
+                                    note=err_msg,
+                                )
+                            )
+                            return False
+                        truth = ResultTruth.VERIFIED
+                        evidence_str = ver.evidence
+                    else:
+                        truth = ResultTruth.VERIFIED if changed_obs else ResultTruth.ATTEMPTED_UNVERIFIED
+                        evidence_str = (
+                            "screen_settled_changed"
+                            if changed_obs
+                            else (broker_res.postcondition_evidence if broker_res is not None and broker_res.postcondition_evidence else "dispatched")
+                        )
+
                     summary = self.history.summarize_action(exec_act)
-                    truth = ResultTruth.VERIFIED if changed_obs else ResultTruth.ATTEMPTED_UNVERIFIED
                     act_res = ActionResult(
                         action_id=act_req.action_id,
-                        status="verified" if changed_obs else "attempted",
+                        status="verified" if truth == ResultTruth.VERIFIED else "attempted",
                         truth=truth,
                         started_at=t_a,
                         finished_at=time.monotonic(),
-                        target_observed=str(exec_act.get("_resolved_name") or exec_act.get("name") or do_kind),
-                        postcondition_evidence="screen_settled_changed" if changed_obs else "dispatched",
+                        target_observed=str(
+                            (broker_res.target_observed if broker_res is not None and broker_res.target_observed else "")
+                            or exec_act.get("_resolved_name")
+                            or exec_act.get("name")
+                            or do_kind
+                        ),
+                        postcondition_evidence=evidence_str,
                         error_code=ErrorCode.NONE,
                     )
                     self.session_mgr.record_audit(
@@ -2409,7 +2510,12 @@ class ChiefEngine:
                     )
                     _log(f"[drive] Executed: {summary}")
                     notes_out.append(f"Done: {summary}")
-                    steps.append(self.history.make_step(exec_act, timing=StepTiming(see_ms=see_ms, think_ms=step_think_ms, act_ms=act_ms, app_ms=app_ms)))
+                    steps.append(
+                        self.history.make_step(
+                            exec_act,
+                            timing=StepTiming(see_ms=see_ms, think_ms=step_think_ms, act_ms=act_ms, app_ms=app_ms, check_ms=check_ms),
+                        )
+                    )
                     return True
 
                 if route.kind == "instant":
@@ -2582,3 +2688,24 @@ class ChiefEngine:
                         pyautogui.mouseUp()
         finally:
             pyautogui.PAUSE = old_pause
+
+
+_BROKER_ACTION_TYPES: frozenset[str] = frozenset(
+    {
+        "click",
+        "double_click",
+        "right_click",
+        "move",
+        "type",
+        "type_text",
+        "key",
+        "press_key",
+        "scroll",
+        "drag",
+        "uia_invoke",
+        "set_value",
+        "toggle",
+        "select_item",
+    }
+)
+_DEFAULT_INJECT_ACTION = ChiefEngine._inject_action
