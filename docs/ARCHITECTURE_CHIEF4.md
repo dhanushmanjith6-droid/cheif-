@@ -52,7 +52,15 @@
   - `TaskPlanner`: Decomposes goals via 0-ms deterministic workspace/settings/`FastRouter` recipes first, falling back to structured LLM JSON planning with `<untrusted_data authority="none">` foreground/UIA framing.
   - `ClosedLoopOrchestrator`: Runs `Observe -> Gate -> Act -> Verify -> Recover`. Re-observes live UIA/OCR and performs **at most 1 automatic retry** exclusively on idempotent steps encountering `TARGET_NOT_FOUND` / `STALE_STATE` / `TIMEOUT`; never auto-retries non-idempotent or policy-blocked steps; skips downstream dependents of failed/blocked steps; and classifies overall completion truthfully (`VERIFIED`, `ATTEMPTED_UNVERIFIED`, `PARTIAL`, `BLOCKED`, `FAILED`, `DRY_RUN`).
 
-## 6. Ephemeral Data & Secret Flows
+## 6. Phase 5 Real-Time Voice/Text Collaboration & Mid-Task Plan Revision
+- `chief/voice.py`:
+  - **Speaker Anti-Echo Barge-In (`A05`):** `ChiefTTS` tracks `current_spoken_text`; `is_speaker_self_echo()` and `evaluate_barge_in()` allow near-field human speech above `rms_threshold * barge_in_rms_multiplier` to interrupt active TTS or ongoing desktop tasks immediately on `"stop"` / `"wait"` / `"Chief ..."` / `"actually ..."` / `"also ..."`, while dropping `>=60%` token-overlap speaker bleed.
+  - **Streaming Partial Transcripts (`A06`):** `WakeListener` emits `on_partial` (`transcript_partial` on `EventBus`) immediately upon fast wake burst detection and every `~1.4s` during multi-clause utterances.
+- `chief/session.py` & `chief/planner.py`:
+  - **Unified Voice/Text Turn Ledger (`A06`):** `SessionManager.record_turn()` logs voice and typed turns in one shared session ledger (`input_mode` auto-transitions to `"hybrid"` when both modalities are used).
+  - **Live Mid-Task Plan Revision (`A07`):** `classify_mid_task_utterance()` and `revise_task_graph()` mutate an executing `TaskGraph` safely under `ClosedLoopOrchestrator._rev_lock` (`append` adds downstream steps; `correction` and `replace` supersede only unexecuted `queued` steps while preserving 100% of already-completed `verified` / `attempted_unverified` steps and bumping `plan_version`).
+
+## 7. Ephemeral Data & Secret Flows
 - **Secrets:** Read strictly at call time from environment variables or Windows Credential Manager (`CredReadW` in `chief/providers.py`). Never persisted to config, history, or logs; all logs and audit events pass through `redact_secrets()` and `freefall.typed_text`.
 - **Screen & Audio:** Captured frames (`mss`) and microphone PCM buffers (`sounddevice`) stay in RAM by default (saved to disk only when the user explicitly requests a screenshot or studio artwork export). Password-manager windows are blacked out `(0, 0, 0)` prior to encoding.
 - **Cloud Providers:** Disabled completely when `session.local_only = True`; gated by `ShareConsentStore` when `enforce_cloud_consent = True`.

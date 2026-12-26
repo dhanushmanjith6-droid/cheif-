@@ -1895,6 +1895,26 @@ class ChiefEngine:
             return self.orchestrator.run_graph(goal_or_graph, mode=clean_mode)
         return self.orchestrator.run_goal(str(goal_or_graph), mode=clean_mode, model=model)
 
+    def submit_user_turn(
+        self,
+        text: str,
+        *,
+        modality: str = "text",
+        provider: str | None = None,
+    ) -> dict[str, Any]:
+        """Unified voice/text turn ingress supporting mid-task plan revision (`append` / `correction` / `replace` / `stop`)."""
+        clean = str(text or "").strip()
+        if not clean:
+            return {"handled_in_flight": False, "revision_kind": "ignore"}
+        model = provider or select_best_model()
+        if self.orchestrator.has_active_graph:
+            out = self.orchestrator.submit_mid_task_input(clean, modality=modality, model=model)
+            if out.get("revision_kind") == "stop":
+                self.stop()
+            return out
+        self.session_mgr.record_turn(modality, clean, revision_kind="initial")
+        return {"handled_in_flight": False, "revision_kind": "initial", "clean_goal": clean}
+
     def _run_local_reply(self, subject: str, hint: str, *, mode: str) -> str:
         now = datetime.now()
         if subject == "time":

@@ -566,6 +566,7 @@ class ChiefTTS:
         self._proc: subprocess.Popen | None = None
         self._cache: dict[tuple[str, str], bytes] = {}
         self.last_spoken_end: float = 0.0
+        self.current_spoken_text: str = ""
 
         # Pipelined sentence queues (Ultron Mouth architecture)
         self._in_q: queue.Queue[tuple[int, str, str]] = queue.Queue()
@@ -760,6 +761,7 @@ class ChiefTTS:
                 if gen != self._gen:
                     continue
                 self._speaking = True
+                self.current_spoken_text = snippet
             try:
                 if mp3 and self._play_mp3(mp3, gen, voice):
                     pass
@@ -799,6 +801,7 @@ class ChiefTTS:
             voice = self.voice
             if blocking:
                 self._speaking = True
+                self.current_spoken_text = snippet
 
         if blocking:
             try:
@@ -824,6 +827,7 @@ class ChiefTTS:
         with self._lock:
             self._gen += 1
             self._speaking = False
+            self.current_spoken_text = ""
             alias = self._mci_alias
             self._mci_alias = None
             proc = self._proc
@@ -1198,6 +1202,78 @@ def transcribe_wav(wav_bytes: bytes, *, language: str = "en", local_only: bool =
 
 
 # ---------------------------------------------------------------------------
+# Phase 5 — Live Voice Barge-In & Speaker Anti-Echo Discrimination (A05)
+# ---------------------------------------------------------------------------
+_BARGE_IN_REDIRECT_RE = re.compile(
+    r"^(?:actually|instead|wait|hold\s+on|no[\s,:-]+|also|and\s+also|after\s+that|scratch\s+that|forget\s+that|change\s+that)\b",
+    re.IGNORECASE,
+)
+
+
+def is_speaker_self_echo(heard_text: str, spoken_text: str) -> bool:
+    """Return True if `heard_text` matches Chief's own currently playing/recent TTS output."""
+    raw_low = str(heard_text or "").lower().strip(" \t\r\n,.!?;:")
+    h_clean = " ".join(re.sub(r"[^\w\s']", " ", raw_low).split())
+    if not h_clean:
+        return True
+    if raw_low in _SELF_ECHO_PHRASES or h_clean in _SELF_ECHO_PHRASES:
+        return True
+    s_clean = " ".join(re.sub(r"[^\w\s']", " ", str(spoken_text or "").lower()).split())
+    if not s_clean:
+        return False
+    if h_clean in s_clean:
+        return True
+    h_toks = [w for w in h_clean.split() if len(w) >= 2]
+    if not h_toks:
+        return True
+    s_toks = set(s_clean.split())
+    overlap = sum(1 for w in h_toks if w in s_toks) / len(h_toks)
+    return overlap >= 0.60
+
+
+def evaluate_barge_in(
+    heard_text: str,
+    *,
+    mic_rms: float,
+    tts_speaking: bool,
+    tts_text: str = "",
+    rms_threshold: float = 240.0,
+    multiplier: float = 2.2,
+) -> tuple[str, str]:
+    """Evaluate whether an utterance during TTS playback or active task execution is a genuine human barge-in.
+
+    Returns `('none', '')`, `('stop', '')`, or `('redirect', clean_instruction)`.
+    """
+    cleaned = normalize_command_text(heard_text)
+    if not cleaned or _HALLUCINATION_RE.match(cleaned):
+        return "none", ""
+
+    min_rms = max(float(rms_threshold) * float(multiplier), 440.0) if tts_speaking else float(rms_threshold)
+    if float(mic_rms) < min_rms:
+        return "none", ""
+
+    if tts_speaking and is_speaker_self_echo(cleaned, tts_text):
+        return "none", ""
+
+    low = cleaned.lower().strip(" \t\r\n,.!?;:")
+    if low in _STOP_PHRASES or _STOP_RE.match(cleaned):
+        return "stop", ""
+
+    wp = parse_wake(cleaned)
+    if wp.triggered:
+        if wp.wake_only:
+            return "stop", ""
+        if wp.command.lower().strip(" .!?") in _STOP_PHRASES or _STOP_RE.match(wp.command):
+            return "stop", ""
+        return "redirect", wp.command
+
+    if _BARGE_IN_REDIRECT_RE.match(cleaned):
+        return "redirect", cleaned.strip(" \t\r\n,.!?;:")
+
+    return "none", ""
+
+
+# ---------------------------------------------------------------------------
 # Ultron Continuous Single-Stream Ears (`WakeListener`)
 # ---------------------------------------------------------------------------
 class WakeListener:
@@ -1219,6 +1295,7 @@ class WakeListener:
         on_status: Callable[[str], None] | None = None,
         on_state: Callable[[str], None] | None = None,
         on_heard: Callable[[str], None] | None = None,
+        on_partial: Callable[[str], None] | None = None,
         on_level: Callable[[float], None] | None = None,
         on_error: Callable[[str], None] | None = None,
         arm_window_s: float = 10.0,
@@ -1228,6 +1305,8 @@ class WakeListener:
         rms_threshold: float = 240.0,
         direct_commands: bool = False,
         hands_free: bool = False,
+        barge_in_enabled: bool = True,
+        barge_in_rms_multiplier: float = 2.2,
         mic_name: str = "",
     ) -> None:
         self.tts = tts
@@ -1237,6 +1316,7 @@ class WakeListener:
         self.on_status = on_status
         self.on_state = on_state
         self.on_heard = on_heard
+        self.on_partial = on_partial
         self.on_level = on_level
         self.on_error = on_error
         self.arm_window_s = arm_window_s
@@ -1246,6 +1326,8 @@ class WakeListener:
         self.rms_threshold = rms_threshold
         self.direct_commands = bool(direct_commands)
         self.hands_free = bool(hands_free)
+        self.barge_in_enabled = bool(barge_in_enabled)
+        self.barge_in_rms_multiplier = max(1.3, float(barge_in_rms_multiplier))
         self.mic_name = str(mic_name or "")
 
         self.ignore_while_acting = False
@@ -1273,6 +1355,47 @@ class WakeListener:
                 self.on_state(st)
             except Exception:
                 pass
+
+    def _emit_partial(self, txt: str) -> None:
+        clean = str(txt or "").strip()
+        if clean and self.on_partial is not None:
+            try:
+                self.on_partial(clean)
+            except Exception:
+                pass
+
+    def handle_barge_in_transcript(self, heard_text: str, *, mic_rms: float) -> tuple[str, str]:
+        """Process a candidate barge-in transcript while TTS is speaking or Chief is acting (A05/A07)."""
+        if not self.barge_in_enabled:
+            return "none", ""
+        tts_active = self.tts.is_speaking or (
+            self.tts.last_spoken_end > 0 and (time.monotonic() - self.tts.last_spoken_end) < self.echo_guard_s
+        )
+        kind, payload = evaluate_barge_in(
+            heard_text,
+            mic_rms=mic_rms,
+            tts_speaking=tts_active,
+            tts_text=self.tts.current_spoken_text,
+            rms_threshold=self.rms_threshold,
+            multiplier=self.barge_in_rms_multiplier,
+        )
+        if kind == "stop":
+            self.tts.stop()
+            self.conversing = False
+            if self.on_stop:
+                self.on_stop()
+            self._emit_state("idle")
+            return "stop", ""
+        if kind == "redirect":
+            self.tts.stop()
+            self.conversing = True
+            self._emit_partial(payload)
+            if self.on_heard:
+                self.on_heard(payload)
+            if self.on_command:
+                self.on_command(payload)
+            return "redirect", payload
+        return "none", ""
 
     def set_mic(self, name: str) -> None:
         self.mic_name = str(name or "")
@@ -1373,9 +1496,11 @@ class WakeListener:
         already_ended: bool = False,
         force_direct: bool = False,
     ) -> None:
-        """Finish collecting the utterance after wake/follow trigger, transcribe fast (beam=2), dispatch."""
+        """Finish collecting the utterance after wake/follow trigger, stream partial transcripts, dispatch."""
+        if fast_heard:
+            self._emit_partial(fast_heard)
         if not already_ended:
-            start = last_voice = time.monotonic()
+            start = last_voice = last_partial_ts = time.monotonic()
             voiced = bool(frames)
             while (time.monotonic() - start) < 18.0 and not self._stop_ev.is_set() and not self._restart_ev.is_set():
                 chunk = stream.read(CHUNK)[0][:, 0]
@@ -1386,11 +1511,19 @@ class WakeListener:
                         self.on_level(lv)
                     except Exception:
                         pass
+                now_c = time.monotonic()
                 if lv > max(noise * 2.2, 320.0):
-                    last_voice, voiced = time.monotonic(), True
-                if voiced and (time.monotonic() - last_voice) >= self.pause_s:
+                    last_voice, voiced = now_c, True
+                # Emit streaming partial transcript every ~1.4s during longer multi-clause voice commands
+                if voiced and self.on_partial is not None and (now_c - last_partial_ts) >= 1.4 and len(frames) >= 18:
+                    last_partial_ts = now_c
+                    tail_audio = np.concatenate(frames[-40:]).astype(np.float32) / 32768.0
+                    part_txt, _ = transcribe_audio_array(tail_audio, beam_size=1, fast_wake=True)
+                    if part_txt:
+                        self._emit_partial(normalize_command_text(part_txt))
+                if voiced and (now_c - last_voice) >= self.pause_s:
                     break
-                if not voiced and (time.monotonic() - start) > 4.5:
+                if not voiced and (now_c - start) > 4.5:
                     break
 
         self._emit_state("thinking")
@@ -1533,19 +1666,34 @@ class WakeListener:
                 pre.append(chunk)
                 continue
 
-            if self.ignore_while_acting:
-                pre.clear()
-                self._emit_state("thinking")
-                continue
-
             now = time.monotonic()
-            # Hard speaker-echo drop while Chief speaks + ECHO_TAIL after
-            if self.tts.is_speaking or (self.tts.last_spoken_end > 0 and (now - self.tts.last_spoken_end) < self.echo_guard_s):
+            level = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
+            tts_busy = self.tts.is_speaking or (self.tts.last_spoken_end > 0 and (now - self.tts.last_spoken_end) < self.echo_guard_s)
+
+            # Phase 5 Live Barge-In while Chief is speaking or executing a desktop task (A05 & A07)
+            if self.ignore_while_acting or tts_busy:
+                barge_bar = max(noise * 2.8, self.rms_threshold * self.barge_in_rms_multiplier, 440.0 if tts_busy else self.rms_threshold)
+                if self.barge_in_enabled and level >= barge_bar:
+                    b_frames = [chunk]
+                    b_peak = level
+                    b_quiet = 0
+                    while len(b_frames) < 18 and b_quiet < 4 and not self._stop_ev.is_set() and not self._restart_ev.is_set():
+                        c = stream.read(CHUNK)[0][:, 0]
+                        b_frames.append(c)
+                        lv = float(np.sqrt(np.mean(c.astype(np.float32) ** 2)))
+                        b_peak = max(b_peak, lv)
+                        b_quiet = b_quiet + 1 if lv < max(noise * 1.9, 240.0) else 0
+                    b_audio = np.concatenate(b_frames).astype(np.float32) / 32768.0
+                    b_txt, _ = transcribe_audio_array(b_audio, beam_size=1, fast_wake=True)
+                    if b_txt:
+                        b_kind, _ = self.handle_barge_in_transcript(b_txt, mic_rms=b_peak)
+                        if b_kind != "none":
+                            pre.clear()
+                            continue
                 pre.clear()
-                self._emit_state("speaking" if self.tts.is_speaking else "idle")
+                self._emit_state("speaking" if self.tts.is_speaking else ("thinking" if self.ignore_while_acting else "idle"))
                 continue
 
-            level = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
             self.last_peak_rms = max(self.last_peak_rms * 0.9, level)
             if self.on_level:
                 try:

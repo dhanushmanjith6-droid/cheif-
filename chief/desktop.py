@@ -627,6 +627,7 @@ class ChiefDesktopApp:
             on_stop=self.emergency_stop,
             on_state=self.set_state,
             on_heard=self._on_heard,
+            on_partial=self._on_partial_heard,
             on_level=self._on_mic_level,
             on_error=lambda e: self.append_log("system", f"Mic error: {e}"),
             follow_up_s=float(self.settings.get("follow_up_s", 8.0)),
@@ -670,6 +671,11 @@ class ChiefDesktopApp:
     def _on_wake(self, msg: str) -> None:
         self.heard_live = ""
         self.append_log("chief", msg)
+
+    def _on_partial_heard(self, txt: str) -> None:
+        self.heard_live = f"… {txt[:136]}"
+        self.engine.session_mgr.record_partial_transcript(txt, modality="voice")
+        self._push_sse(force=True)
 
     def _on_heard(self, txt: str) -> None:
         self.heard_live = txt[:140]
@@ -836,9 +842,20 @@ class ChiefDesktopApp:
             if self.tts.enabled:
                 self.tts.speak(msg)
             return
+        model_choice = str(self.settings.get("model", "")) or select_best_model()
+        turn_mod = "voice" if source == "voice" else "text"
         if self.busy:
+            if self.engine.orchestrator.has_active_graph:
+                rev = self.engine.submit_user_turn(cmd, modality=turn_mod, provider=model_choice)
+                if rev.get("handled_in_flight"):
+                    self.tts.stop()
+                    self.append_log("user", f"[{turn_mod} → {rev.get('revision_kind')}] {cmd}")
+                    self.append_log("chief", str(rev.get("message") or "Updated active plan."))
+                    return
             self.engine.stop()
             self.tts.stop()
+        else:
+            self.engine.session_mgr.record_turn(turn_mod, cmd, revision_kind="initial")
 
         def _worker() -> None:
             t0 = time.monotonic()

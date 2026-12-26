@@ -18,6 +18,7 @@ import os
 import threading
 import time
 from collections import deque
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .contracts import (
@@ -29,6 +30,7 @@ from .contracts import (
     PermissionScope,
     PlanStep,
     TaskState,
+    new_id,
 )
 from .storage import redact_secrets
 
@@ -244,6 +246,15 @@ class StopController:
         self._hw_stop_ev.set()
 
 
+@dataclass(frozen=True)
+class TurnRecord:
+    turn_id: str
+    modality: str  # "voice" | "text"
+    text: str
+    revision_kind: str = ""  # "" | "initial" | "append" | "correction" | "replace" | "stop"
+    timestamp: float = field(default_factory=time.time)
+
+
 class SessionManager:
     """Authoritative state & concurrency coordinator for CHIEF 4.0."""
 
@@ -264,6 +275,8 @@ class SessionManager:
         self._pending_approval: ApprovalRequest | None = None
         self._approvals_by_id: dict[str, ApprovalRequest] = {}
         self._audit_log: deque[AuditEvent] = deque(maxlen=max(32, int(max_audit_events)))
+        self._turns: deque[TurnRecord] = deque(maxlen=60)
+        self._live_partial: str = ""
 
     @property
     def active_task(self) -> TaskState | None:
@@ -462,12 +475,62 @@ class SessionManager:
             for e in items
         ]
 
+    def record_partial_transcript(self, text: str, *, modality: str = "voice") -> str:
+        clean = redact_secrets(str(text or "").strip())[:200]
+        with self._lock:
+            self._live_partial = clean
+        self.bus.publish("transcript_partial", {"session_id": self.session.session_id, "modality": modality, "text": clean})
+        return clean
+
+    def record_turn(self, modality: str, text: str, *, revision_kind: str = "") -> TurnRecord:
+        mod = "voice" if str(modality or "").lower() == "voice" else "text"
+        clean = redact_secrets(str(text or "").strip())[:320]
+        rec = TurnRecord(
+            turn_id=new_id("trn"),
+            modality=mod,
+            text=clean,
+            revision_kind=str(revision_kind or ""),
+        )
+        with self._lock:
+            self._live_partial = ""
+            self._turns.append(rec)
+            self.session.input_mode = "hybrid" if any(t.modality != mod for t in self._turns) else mod
+        self.bus.publish(
+            "transcript_final",
+            {
+                "session_id": self.session.session_id,
+                "turn_id": rec.turn_id,
+                "modality": rec.modality,
+                "text": rec.text,
+                "revision_kind": rec.revision_kind,
+            },
+        )
+        return rec
+
+    def recent_turns(self, limit: int = 12) -> list[dict[str, Any]]:
+        with self._lock:
+            items = list(self._turns)[-max(1, int(limit)) :]
+        return [
+            {
+                "turn_id": t.turn_id,
+                "modality": t.modality,
+                "text": t.text,
+                "revision_kind": t.revision_kind,
+                "timestamp": t.timestamp,
+            }
+            for t in items
+        ]
+
     def snapshot_control_plane(self) -> dict[str, Any]:
         apr = self.pending_approval
         task = self.active_task
+        with self._lock:
+            partial = self._live_partial
         return {
             "session_id": self.session.session_id,
             "state": self.session.state,
+            "input_mode": self.session.input_mode,
+            "live_partial": partial,
             "local_only": self.session.local_only,
             "scopes": sorted(s.value for s in self.session.permission_grants),
             "active_task": (
@@ -476,6 +539,7 @@ class SessionManager:
                     "goal": task.goal,
                     "status": task.status,
                     "mode": task.mode,
+                    "plan_version": task.plan_version,
                     "steps": [
                         {"step_id": s.step_id, "description": s.description, "status": s.status, "risk": s.risk_level.value}
                         for s in task.steps
@@ -485,4 +549,5 @@ class SessionManager:
                 else None
             ),
             "pending_approval": apr.to_public_dict() if apr is not None else None,
+            "recent_turns": self.recent_turns(limit=8),
         }

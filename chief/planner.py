@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -44,6 +45,147 @@ _RETRYABLE_CODES: frozenset[ErrorCode] = frozenset(
         ErrorCode.TIMEOUT,
     }
 )
+
+_STOP_UTTERANCE_RE = re.compile(
+    r"^(?:(?:hey\s+|ok\s+|okay\s+)?chief[\s,:-]+)?(?:stop|cancel|abort|halt|quit|emergency\s+stop|ruko|bas)[.!?]*$",
+    re.IGNORECASE,
+)
+_REPLACE_PREFIX_RE = re.compile(
+    r"^(?:(?:hey\s+|ok\s+|okay\s+)?chief[\s,:-]+)?(?:scratch\s+that|forget\s+that|never\s*mind(?:\s+that)?|abort\s+that\s+and|start\s+over(?:\s+and)?|new\s+task)[\s,:-]+([\s\S]+)$",
+    re.IGNORECASE,
+)
+_APPEND_PREFIX_RE = re.compile(
+    r"^(?:(?:hey\s+|ok\s+|okay\s+)?chief[\s,:-]+)?(?:and\s+also|also|after\s+that|then\s+also|plus|additionally|when\s+done)[\s,:-]+([\s\S]+)$",
+    re.IGNORECASE,
+)
+_CORRECTION_PREFIX_RE = re.compile(
+    r"^(?:(?:hey\s+|ok\s+|okay\s+)?chief[\s,:-]+)?(?:actually|instead|wait[\s,:-]+|hold\s+on[\s,:-]+|no[\s,:-]+|sorry[\s,:-]+|correction[\s,:-]+|change\s+that(?:\s+to)?[\s,:-]+)([\s\S]+)$",
+    re.IGNORECASE,
+)
+_INSTEAD_SUFFIX_RE = re.compile(r"^([\s\S]+?)\s+instead[.!?]*$", re.IGNORECASE)
+
+
+def classify_mid_task_utterance(text: str) -> tuple[str, str]:
+    """Classify a mid-task voice/text turn into `('stop' | 'append' | 'correction' | 'replace', clean_goal)` (§08.6)."""
+    raw = str(text or "").strip()
+    if not raw:
+        return "ignore", ""
+    if _STOP_UTTERANCE_RE.match(raw):
+        return "stop", ""
+
+    m_rep = _REPLACE_PREFIX_RE.match(raw)
+    if m_rep and m_rep.group(1).strip():
+        return "replace", m_rep.group(1).strip()
+
+    m_app = _APPEND_PREFIX_RE.match(raw)
+    if m_app and m_app.group(1).strip():
+        return "append", m_app.group(1).strip()
+
+    m_cor = _CORRECTION_PREFIX_RE.match(raw)
+    if m_cor and m_cor.group(1).strip():
+        body = m_cor.group(1).strip()
+        m_suf = _INSTEAD_SUFFIX_RE.match(body)
+        return "correction", (m_suf.group(1).strip() if m_suf else body)
+
+    m_suf2 = _INSTEAD_SUFFIX_RE.match(raw)
+    if m_suf2 and m_suf2.group(1).strip():
+        return "correction", m_suf2.group(1).strip()
+
+    # Default when a user injects a bare new instruction mid-run: treat as corrective redirect of remaining steps
+    stripped = re.sub(r"^(?:(?:hey\s+|ok\s+|okay\s+)?chief[\s,:-]+)", "", raw, flags=re.IGNORECASE).strip()
+    return "correction", stripped or raw
+
+
+def revise_task_graph(
+    graph: TaskGraph,
+    revision_kind: str,
+    new_nodes: list[TaskNode],
+    *,
+    new_goal_hint: str = "",
+) -> dict[str, Any]:
+    """Mutate `graph` safely in-place for `append`, `correction`, or `replace` WITHOUT losing completed steps (A07)."""
+    kind = str(revision_kind or "correction").lower()
+    next_ver = graph.version + 1
+    completed_statuses = ("verified", "attempted_unverified", "dry_run")
+
+    preserved_completed = [n for n in graph.nodes if n.status in completed_statuses]
+    active_nodes = [n for n in graph.nodes if n.status == "active"]
+    queued_nodes = [n for n in graph.nodes if n.status == "queued"]
+
+    # Re-namespace incoming new_nodes so step_ids never collide across plan revisions
+    id_map: dict[str, str] = {}
+    cloned_new: list[TaskNode] = []
+    for i, src in enumerate(new_nodes, start=1):
+        fresh_id = f"v{next_ver}_s{i}"
+        id_map[src.step_id] = fresh_id
+        cloned_new.append(
+            TaskNode(
+                step_id=fresh_id,
+                description=src.description,
+                tool_name=src.tool_name,
+                parameters=dict(src.parameters),
+                depends_on=list(src.depends_on),
+                expected_postcondition=src.expected_postcondition,
+                idempotent=src.idempotent,
+                max_retries=src.max_retries,
+                approval_id=src.approval_id,
+                fallback_node=src.fallback_node,
+            )
+        )
+
+    if kind == "append":
+        base_nodes = list(graph.nodes)
+        anchor_id = ""
+        for cand in reversed(base_nodes):
+            if cand.status in (*completed_statuses, "active", "queued"):
+                anchor_id = cand.step_id
+                break
+        for j, cn in enumerate(cloned_new):
+            mapped_deps = [id_map.get(d, d) for d in cn.depends_on if d in id_map]
+            if j == 0 and not mapped_deps and anchor_id:
+                mapped_deps = [anchor_id]
+            cn.depends_on = mapped_deps
+        graph.nodes = base_nodes + cloned_new
+        if new_goal_hint:
+            graph.goal = f"{graph.goal} + {new_goal_hint}"
+    elif kind in ("correction", "replace"):
+        # Preserve every already-completed (and currently executing) step; replace unexecuted queued tail!
+        kept: list[TaskNode] = []
+        superseded_count = 0
+        for n in graph.nodes:
+            if n.status in (*completed_statuses, "active"):
+                kept.append(n)
+            elif n.status == "queued":
+                superseded_count += 1
+            else:
+                kept.append(n)
+        anchor_id = ""
+        if kind == "correction":
+            for cand in reversed(kept):
+                if cand.status in (*completed_statuses, "active"):
+                    anchor_id = cand.step_id
+                    break
+        for j, cn in enumerate(cloned_new):
+            mapped_deps = [id_map.get(d, d) for d in cn.depends_on if d in id_map]
+            if j == 0 and not mapped_deps and anchor_id:
+                mapped_deps = [anchor_id]
+            cn.depends_on = mapped_deps
+        graph.nodes = kept + cloned_new
+        if new_goal_hint:
+            graph.goal = new_goal_hint if kind == "replace" else f"{graph.goal} [revised: {new_goal_hint}]"
+    else:
+        superseded_count = 0
+
+    graph.version = next_ver
+    return {
+        "revision_kind": kind,
+        "plan_version": graph.version,
+        "preserved_completed": len(preserved_completed),
+        "active_in_flight": len(active_nodes),
+        "superseded_queued": len(queued_nodes) if kind in ("correction", "replace") else 0,
+        "added_steps": len(cloned_new),
+        "total_steps": len(graph.nodes),
+    }
 
 TASK_PLANNER_SYSTEM = """You are CHIEF 4.0's Windows Desktop Task-Graph Planner.
 Decompose the user's goal into a minimal, safe JSON array of step objects using ONLY registered tools.
@@ -430,6 +572,69 @@ class ClosedLoopOrchestrator:
     def __init__(self, registry: ToolRegistry, planner: TaskPlanner | None = None) -> None:
         self.registry = registry
         self.planner = planner or TaskPlanner(registry)
+        self._rev_lock = threading.RLock()
+        self._active_graph: TaskGraph | None = None
+        self._active_task: TaskState | None = None
+
+    @property
+    def has_active_graph(self) -> bool:
+        with self._rev_lock:
+            return self._active_graph is not None and self._active_task is not None
+
+    def submit_mid_task_input(
+        self,
+        utterance: str,
+        *,
+        modality: str = "voice",
+        model: str = "fake:demo",
+    ) -> dict[str, Any]:
+        """Handle live voice barge-in or typed mid-task revision while a `TaskGraph` is executing (§08.6 & A07)."""
+        sm = self.registry.context.session_mgr
+        kind, clean_goal = classify_mid_task_utterance(utterance)
+        sm.record_turn(modality, utterance, revision_kind=kind)
+
+        with self._rev_lock:
+            graph = self._active_graph
+            task = self._active_task
+            if graph is None or task is None:
+                return {"handled_in_flight": False, "revision_kind": kind, "clean_goal": clean_goal}
+
+            if kind == "stop":
+                task.cancel_token.cancel(f"{modality}_stop")
+                sm.record_audit("mid_task_stop", task_id=task.task_id, status="stopped", summary=f"Stopped via {modality}")
+                return {"handled_in_flight": True, "revision_kind": "stop", "plan_version": graph.version, "message": "Stopped active task."}
+
+            if kind == "ignore" or not clean_goal:
+                return {"handled_in_flight": False, "revision_kind": "ignore", "clean_goal": ""}
+
+            sub_graph = self.planner.build_plan(clean_goal, model=model)
+            info = revise_task_graph(graph, kind, sub_graph.nodes, new_goal_hint=clean_goal)
+            task.goal = graph.goal
+            task.plan_version = graph.version
+            task.steps = graph.to_plan_steps(self.registry)
+            sm.record_audit(
+                "plan_revised",
+                task_id=task.task_id,
+                status=kind,
+                summary=f"Plan v{graph.version} ({kind} via {modality}): preserved={info['preserved_completed']}, added={info['added_steps']}",
+            )
+            sm.bus.publish(
+                "plan_updated",
+                {
+                    "task_id": task.task_id,
+                    "goal": graph.goal,
+                    "version": graph.version,
+                    "revision_kind": kind,
+                    "modality": modality,
+                    "steps": [
+                        {"step_id": s.step_id, "description": s.description, "tool": s.tool_name, "status": s.status}
+                        for s in task.steps
+                    ],
+                },
+            )
+            info["handled_in_flight"] = True
+            info["message"] = f"Revised plan to v{graph.version} ({kind}): preserved {info['preserved_completed']} completed step(s), added {info['added_steps']} step(s)."
+            return info
 
     def run_goal(self, goal: str, *, mode: str = "drive", model: str = "fake:demo") -> OrchestrationReport:
         graph = self.planner.build_plan(goal, model=model)
@@ -441,6 +646,7 @@ class ClosedLoopOrchestrator:
         *,
         mode: str = "drive",
         existing_task: TaskState | None = None,
+        before_step_hook: Callable[[TaskNode, TaskGraph], None] | None = None,
     ) -> OrchestrationReport:
         t0 = time.monotonic()
         ctx = self.registry.context
@@ -463,8 +669,12 @@ class ClosedLoopOrchestrator:
             )
 
         task = existing_task or sm.start_task(graph.goal, mode=mode)
-        task.plan_version = graph.version
-        task.steps = graph.to_plan_steps(self.registry)
+        with self._rev_lock:
+            self._active_graph = graph
+            self._active_task = task
+            task.plan_version = graph.version
+            task.steps = graph.to_plan_steps(self.registry)
+
         sm.bus.publish(
             "plan_updated",
             {
@@ -478,35 +688,60 @@ class ClosedLoopOrchestrator:
             },
         )
 
-        node_by_id = {n.step_id: n for n in graph.nodes}
         last_err_code = ErrorCode.NONE
         last_err_msg = ""
 
         try:
-            for idx, node in enumerate(graph.nodes):
-                task.current_step_idx = idx
+            idx = 0
+            while True:
+                with self._rev_lock:
+                    if idx >= len(graph.nodes):
+                        break
+                    node = graph.nodes[idx]
+                    node_by_id = {n.step_id: n for n in graph.nodes}
+                    task.current_step_idx = idx
+
+                if before_step_hook is not None:
+                    before_step_hook(node, graph)
+                    # Re-fetch current node at `idx` in case `before_step_hook` revised the queued tail!
+                    with self._rev_lock:
+                        if idx >= len(graph.nodes):
+                            break
+                        node = graph.nodes[idx]
+                        node_by_id = {n.step_id: n for n in graph.nodes}
+
+                if node.status in ("verified", "attempted_unverified", "dry_run", "skipped", "cancelled"):
+                    idx += 1
+                    continue
+
                 # 1) Immediate cancellation / human takeover check before every step
                 if task.cancel_token.is_cancelled or sm.stop_controller.check_human_takeover():
-                    node.status = "cancelled"
-                    for rem in graph.nodes[idx + 1 :]:
-                        if rem.status == "queued":
-                            rem.status = "cancelled"
+                    with self._rev_lock:
+                        node.status = "cancelled"
+                        for rem in graph.nodes[idx + 1 :]:
+                            if rem.status == "queued":
+                                rem.status = "cancelled"
                     last_err_code = ErrorCode.USER_TAKEOVER if task.cancel_token.reason in ("user_takeover", "corner_failsafe") else ErrorCode.CANCELLED
                     last_err_msg = f"Task interrupted ({task.cancel_token.reason or 'stopped'})."
                     break
 
                 # 2) Dependency check: skip if any upstream dependency did not complete cleanly
                 dep_failed = any(
-                    node_by_id[d].status not in ("verified", "attempted_unverified", "dry_run")
+                    (d in node_by_id) and node_by_id[d].status not in ("verified", "attempted_unverified", "dry_run")
                     for d in node.depends_on
                 )
                 if dep_failed:
-                    node.status = "skipped"
+                    with self._rev_lock:
+                        node.status = "skipped"
+                    idx += 1
                     continue
 
                 # 3) Execute step with bounded idempotent recovery
+                with self._rev_lock:
+                    node.status = "active"
                 self._execute_node_with_recovery(node, task=task, mode=mode)
-                task.steps = graph.to_plan_steps(self.registry)
+                with self._rev_lock:
+                    task.steps = graph.to_plan_steps(self.registry)
                 sm.bus.publish(
                     "step_updated",
                     {
@@ -522,15 +757,17 @@ class ClosedLoopOrchestrator:
                     if node.result is not None:
                         last_err_code = node.result.error_code
                         last_err_msg = node.result.error_message
-                    # Pause/halt remaining dependent or subsequent steps on policy block / cancellation
-                    for rem in graph.nodes[idx + 1 :]:
-                        if rem.status == "queued":
-                            rem.status = "skipped" if node.status == "blocked" else "cancelled"
+                    with self._rev_lock:
+                        for rem in graph.nodes[idx + 1 :]:
+                            if rem.status == "queued":
+                                rem.status = "skipped" if node.status == "blocked" else "cancelled"
                     break
 
                 if node.status == "failed" and node.result is not None:
                     last_err_code = node.result.error_code
                     last_err_msg = node.result.error_message
+
+                idx += 1
 
             report = self._classify_completion(
                 graph,
@@ -560,6 +797,11 @@ class ClosedLoopOrchestrator:
                 error_message=err_txt,
                 elapsed_ms=(time.monotonic() - t0) * 1000.0,
             )
+        finally:
+            with self._rev_lock:
+                if self._active_graph is graph:
+                    self._active_graph = None
+                    self._active_task = None
 
     def _execute_node_with_recovery(self, node: TaskNode, *, task: TaskState, mode: str) -> None:
         spec = self.registry.get(node.tool_name)
