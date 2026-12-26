@@ -44,7 +44,15 @@
   - `PostconditionVerifier`: Evaluates observable postconditions (`file_exists`, `file_contains`, `uia_element_present`, `uia_element_absent`, `window_title_contains`, `process_active`, `window_bounds_near`, `screen_changed`) with bounded cancellation-aware polling.
   - Enforces truthful outcome classification: returns `ResultTruth.VERIFIED` only when observed evidence matches, `ResultTruth.ATTEMPTED_UNVERIFIED` when no postcondition was declared, and `ResultTruth.FAILED` with structured `ErrorCode` (`TIMEOUT` / `TARGET_NOT_FOUND` / `CANCELLED`) when unmet.
 
-## 5. Ephemeral Data & Secret Flows
+## 5. Phase 4 Typed ToolRegistry, Task-Graph Planner & Closed-Loop Orchestrator
+- `chief/tools.py`:
+  - `ToolRegistry` & `ToolSpec`: Registers 17 typed desktop/workspace/UIA/verification tools with JSON-schema export (`list_schemas()`), strict parameter & type validation (`validate_call()`), central `PolicyGate` evaluation, `dry-run` / `guide` non-mutating planning, postcondition verification upgrades, and explicit `idempotent` tagging (`type_text`, `press_key`, `toggle_uia`, `drag_path`, and `write_workspace_doc(append=True)` are strictly non-idempotent).
+- `chief/planner.py`:
+  - `TaskGraph` & `TaskNode`: Acyclic DAG validated via topological sort (`validate_dag()` rejecting cycles and missing dependencies) with optional `fallback_node` alternatives and `EventBus` progress broadcasts (`plan_updated`, `step_updated`).
+  - `TaskPlanner`: Decomposes goals via 0-ms deterministic workspace/settings/`FastRouter` recipes first, falling back to structured LLM JSON planning with `<untrusted_data authority="none">` foreground/UIA framing.
+  - `ClosedLoopOrchestrator`: Runs `Observe -> Gate -> Act -> Verify -> Recover`. Re-observes live UIA/OCR and performs **at most 1 automatic retry** exclusively on idempotent steps encountering `TARGET_NOT_FOUND` / `STALE_STATE` / `TIMEOUT`; never auto-retries non-idempotent or policy-blocked steps; skips downstream dependents of failed/blocked steps; and classifies overall completion truthfully (`VERIFIED`, `ATTEMPTED_UNVERIFIED`, `PARTIAL`, `BLOCKED`, `FAILED`, `DRY_RUN`).
+
+## 6. Ephemeral Data & Secret Flows
 - **Secrets:** Read strictly at call time from environment variables or Windows Credential Manager (`CredReadW` in `chief/providers.py`). Never persisted to config, history, or logs; all logs and audit events pass through `redact_secrets()` and `freefall.typed_text`.
 - **Screen & Audio:** Captured frames (`mss`) and microphone PCM buffers (`sounddevice`) stay in RAM by default (saved to disk only when the user explicitly requests a screenshot or studio artwork export). Password-manager windows are blacked out `(0, 0, 0)` prior to encoding.
 - **Cloud Providers:** Disabled completely when `session.local_only = True`; gated by `ShareConsentStore` when `enforce_cloud_consent = True`.

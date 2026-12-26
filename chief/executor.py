@@ -57,6 +57,7 @@ from .pc_tools import (
     stream_conversational_reply,
 )
 from .perception import PerceptionService
+from .planner import ClosedLoopOrchestrator, OrchestrationReport, TaskGraph, TaskPlanner
 from .policy import PolicyGate, wrap_untrusted_content
 from .providers import (
     GEMINI_IMAGE_MODELS,
@@ -79,6 +80,7 @@ from .storage import (
     TaskRecord,
     redact_secrets,
 )
+from .tools import ToolRegistry, build_default_tool_registry
 from .verifier import PostconditionVerifier
 from .vision import (
     FrameGate,
@@ -1829,6 +1831,9 @@ class ChiefEngine:
         perception: PerceptionService | None = None,
         input_broker: InputBroker | None = None,
         verifier: PostconditionVerifier | None = None,
+        tool_registry: ToolRegistry | None = None,
+        orchestrator: ClosedLoopOrchestrator | None = None,
+        workspace_root: Path | None = None,
         mouse_speed: str = "balanced",
     ) -> None:
         self.history = history or HistoryStore()
@@ -1852,6 +1857,16 @@ class ChiefEngine:
             consent_store=self.consent,
             enforce_cloud_consent=enforce_cloud_consent,
         )
+        self.tools = tool_registry or build_default_tool_registry(
+            session_mgr=self.session_mgr,
+            policy=self.policy,
+            perception=self.perception,
+            broker=self.input_broker,
+            verifier=self.verifier,
+            workspace_root=workspace_root,
+            app_launcher=launch_app_detailed,
+        )
+        self.orchestrator = orchestrator or ClosedLoopOrchestrator(self.tools, TaskPlanner(self.tools))
         self.session_mgr.bus.subscribe("emergency_stop", lambda _t, _d: self.abort_event.set())
         self.session_mgr.bus.subscribe("user_takeover", lambda _t, _d: self.abort_event.set())
         self.last_art_image: Image.Image | None = None
@@ -1864,6 +1879,21 @@ class ChiefEngine:
         self.abort_event.set()
         info = self.session_mgr.emergency_stop("emergency_stop")
         return int(info.get("released_inputs", 0))
+
+    def run_plan(
+        self,
+        goal_or_graph: str | TaskGraph,
+        *,
+        mode: str = "drive",
+        provider: str | None = None,
+    ) -> OrchestrationReport:
+        """Execute a multi-step goal or validated `TaskGraph` through the Phase 4 Observe-Act-Verify-Recover loop."""
+        self.abort_event.clear()
+        clean_mode = mode if mode in MODES else "drive"
+        model = provider or select_best_model()
+        if isinstance(goal_or_graph, TaskGraph):
+            return self.orchestrator.run_graph(goal_or_graph, mode=clean_mode)
+        return self.orchestrator.run_goal(str(goal_or_graph), mode=clean_mode, model=model)
 
     def _run_local_reply(self, subject: str, hint: str, *, mode: str) -> str:
         now = datetime.now()

@@ -75,6 +75,7 @@ class ErrorCode(str, Enum):
     CANCELLED = "cancelled"
     USER_TAKEOVER = "user_takeover"
     MODEL_ERROR = "model_error"
+    PATTERN_UNSUPPORTED = "pattern_unsupported"
 
 
 class ActionCancelledError(RuntimeError):

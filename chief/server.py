@@ -131,6 +131,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {"name": "freefall_set_mode", "description": "Switch Chief mode (drive | dry-run | guide).", "inputSchema": {"type": "object", "properties": {"mode": {"type": "string"}}, "required": ["mode"]}},
     {"name": "freefall_stop", "description": "Emergency stop all Chief actions and release inputs.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "chief_explain_screen", "description": "Capture and explain what is currently visible on screen.", "inputSchema": {"type": "object", "properties": {"question": {"type": "string"}}}},
+    {"name": "chief_list_tools", "description": "List CHIEF 4.0 typed ToolRegistry schemas, risk levels, and idempotency metadata.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "chief_run_plan", "description": "Decompose and run a multi-step desktop goal via ClosedLoopOrchestrator with postcondition verification.", "inputSchema": {"type": "object", "properties": {"goal": {"type": "string"}, "mode": {"type": "string"}}, "required": ["goal"]}},
 ]
 
 
@@ -200,6 +202,31 @@ class ChiefMCPServer:
             q = str(args.get("question") or "Explain what is on my screen.")
             res = self.engine.execute(q, mode="dry-run", provider=self.provider)
             return {"ok": res.ok, "explanation": res.answer}
+        if name == "chief_list_tools":
+            return {"ok": True, "tools": self.engine.tools.list_schemas()}
+        if name == "chief_run_plan":
+            rep = self.engine.run_plan(
+                str(args.get("goal") or ""),
+                mode=str(args.get("mode") or self.mode),
+                provider=self.provider,
+            )
+            return {
+                "ok": rep.ok,
+                "task_id": rep.task_id,
+                "status": rep.status,
+                "truth": rep.truth.value,
+                "summary": rep.summary,
+                "steps": [
+                    {
+                        "step_id": s.step_id,
+                        "tool": s.tool_name,
+                        "status": s.status,
+                        "attempts": s.attempts,
+                        "used_fallback": s.used_fallback,
+                    }
+                    for s in rep.steps
+                ],
+            }
         return {"ok": False, "error": f"Unknown tool: {name}"}
 
     def serve_stdio(self) -> None:
