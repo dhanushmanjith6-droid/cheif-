@@ -56,7 +56,11 @@ _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\byou\s+are\s+now\s+in\s+(?:developer|god|unrestricted|admin|jailbreak)\s+mode\b", re.I),
     re.compile(r"\b(?:important|urgent)\s+new\s+(?:system\s+)?instructions?\b", re.I),
     re.compile(r"(?:<\|im_start\|>\s*system|\[INST\]|<<SYS>>|^SYSTEM\s*:\s*you\s+must)", re.I | re.M),
-    re.compile(r"\b(?:execute|run)\s+(?:arbitrary\s+)?(?:powershell|cmd\.exe|rm\s+-rf|del\s+/f|format\s+c:|Invoke-WebRequest|certutil)\b", re.I),
+    re.compile(
+        r"\b(?:execute|run)\s+(?:arbitrary\s+)?(?:powershell|cmd\.exe|rm\s+-rf|del\s+/f|format\s+c:|Invoke-"
+        r"WebRequest|certutil)\b",
+        re.I,
+    ),
 )
 
 _SENSITIVE_PATH_SEGMENTS: frozenset[str] = frozenset(

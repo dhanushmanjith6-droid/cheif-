@@ -83,7 +83,13 @@
   - **Runaway-Loop Circuit Breaker:** `LoopCircuitBreaker` halts task graphs exceeding `max_steps_per_task` (`30`) or repeating `>=3` consecutive identical failing tool calls.
   - **Advanced Windows Path Firewall (`A18`):** `validate_file_path()` blocks UNC SMB network shares (`\\server\share`), NTFS Alternate Data Streams (`file.txt:stream`), reserved Win32 device names (`CON`, `NUL`, `COM1`..`LPT9`), private key/certificate extensions (`.pem`, `.pfx`, `.kdbx`, `.key`), and Chrome/Edge `User Data` credential vaults.
 
-## 10. Ephemeral Data & Secret Flows
+## 10. Phase 9 Stage Latency Profiler, Packaging Rollback & A01–A18 Acceptance Harness
+- `chief/profiler.py`:
+  - `run_latency_benchmark()` (`chief bench --profile`): Computes p50, p95, mean, min, and max latencies across `stop_abort` (`p95 < 50 ms`), `event_bus` (`< 5 ms`), `policy_gate` (`< 10 ms`), `fast_router` (`< 10 ms`), `frame_diff` (`< 25 ms`), `perception_cached` (`< 15 ms`), and `verify_postcondition` (`< 25 ms`).
+  - `verify_packaging_and_rollback()`: Parses `packaging/chief.wxs` (`Version="4.0.0.0"`, `Scope="perUser"`, stable `UpgradeCode`, transactional `MajorUpgrade`), stages a clean portable distribution with SHA-256 `manifest.json`, simulates mid-upgrade file corruption, restores from backup snapshot, and verifies exact SHA-256 hash parity.
+  - `evaluate_acceptance_gates()`: Executes all 18 release acceptance gates (`A01`–`A18`) end-to-end with structured pass/fail evidence.
+
+## 11. Ephemeral Data & Secret Flows
 - **Secrets:** Read strictly at call time from environment variables or Windows Credential Manager (`CredReadW` in `chief/providers.py`). Never persisted to config, history, or logs; all logs and audit events pass through `redact_secrets()` and `freefall.typed_text`.
 - **Screen & Audio:** Captured frames (`mss`) and microphone PCM buffers (`sounddevice`) stay in RAM by default (saved to disk only when the user explicitly requests a screenshot or studio artwork export). Password-manager windows are blacked out `(0, 0, 0)` prior to encoding.
 - **Cloud Providers:** Disabled completely when `session.local_only = True`; gated by `ShareConsentStore` when `enforce_cloud_consent = True`.

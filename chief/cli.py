@@ -117,6 +117,12 @@ def cmd_replay(args: argparse.Namespace) -> int:
 
 
 def cmd_bench(args: argparse.Namespace) -> int:
+    if getattr(args, "profile", False):
+        from .profiler import format_benchmark_table, run_latency_benchmark
+
+        stats = run_latency_benchmark(iterations=max(5, int(args.frames)))
+        print(format_benchmark_table(stats))
+        return 0 if all(s.within_budget for s in stats.values()) else 1
     n = max(3, int(args.frames))
     gate = FrameGate()
     cap_ms, diff_ms = [], []
@@ -215,8 +221,9 @@ def build_parser() -> argparse.ArgumentParser:
     prep = sub.add_parser("replay", help="Print 6-clock timing table for the latest run")
     prep.add_argument("run_id", nargs="?", default=None)
 
-    pb = sub.add_parser("bench", help="Benchmark capture and frame-diff speed")
-    pb.add_argument("--frames", type=int, default=5)
+    pb = sub.add_parser("bench", help="Benchmark capture, frame-diff, and CHIEF 4.0 control-plane stage p50/p95 latencies")
+    pb.add_argument("--frames", type=int, default=10)
+    pb.add_argument("--profile", action="store_true", help="Run stage-by-stage p50/p95 latency profiler")
 
     sub.add_parser("models", help="List supported providers, deciders, and Indian neural voices")
 

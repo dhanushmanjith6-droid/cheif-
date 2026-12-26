@@ -1,9 +1,9 @@
 <#
 .SYNOPSIS
-  Build, optionally Authenticode-sign, package (MSI + portable ZIP), and emit SHA256SUMS for Chief.
+  Stage, verify, optionally Authenticode-sign, package (portable ZIP + optional WiX v4/v5 MSI), and emit SHA256SUMS + manifest.json for CHIEF 4.0.
 #>
 param(
-    [string]$Version = "0.3.0",
+    [string]$Version = "4.0.0",
     [string]$CertThumbprint = $env:CHIEF_SIGN_CERT_THUMBPRINT,
     [string]$TimestampUrl = "http://timestamp.digicert.com",
     [switch]$SkipBuild
@@ -18,36 +18,46 @@ $Stage = Join-Path $Dist "stage"
 if (Test-Path $Dist) { Remove-Item -Recurse -Force $Dist }
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 
-if (-not $SkipBuild) {
-    Write-Host "[1/5] Building native Windows WPF ChiefShell.exe (Release)..."
-    & dotnet restore (Join-Path $Root "app_win\ChiefShell.csproj") --configfile (Join-Path $Root "app_win\NuGet.Config") -nologo
+$CsProj = Join-Path $Root "app_win\ChiefShell.csproj"
+if ((-not $SkipBuild) -and (Test-Path $CsProj)) {
+    Write-Host "[1/5] Building optional native WPF wrapper (ChiefShell.exe)..."
+    & dotnet restore $CsProj -nologo
     if ($LASTEXITCODE -ne 0) { throw "dotnet restore failed with exit code $LASTEXITCODE" }
-    & dotnet build (Join-Path $Root "app_win\ChiefShell.csproj") -c Release --no-restore -nologo
+    & dotnet build $CsProj -c Release --no-restore -nologo
     if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
+    $BuiltDir = Join-Path $Root "app_win\bin\Release\net10.0-windows"
+    if (Test-Path $BuiltDir) {
+        Copy-Item "$BuiltDir\*" $Stage -Recurse -Force
+    }
 } else {
-    Write-Host "[1/5] Using pre-built ChiefShell.exe (-SkipBuild)..."
+    Write-Host "[1/5] Staging CHIEF $Version Python + Edge Holographic HUD runtime..."
 }
 
-$BuiltExe = Join-Path $Root "app_win\bin\Release\net10.0-windows\ChiefShell.exe"
-Copy-Item (Join-Path $Root "app_win\bin\Release\net10.0-windows\*") $Stage -Recurse -Force
-Copy-Item (Join-Path $Root "chief.py") $Stage -Force
-Copy-Item (Join-Path $Root "chief.bat") $Stage -Force
-Copy-Item (Join-Path $Root "start_chief.vbs") $Stage -Force
-Copy-Item (Join-Path $Root "chief_app") (Join-Path $Stage "chief_app") -Recurse -Force
-Copy-Item (Join-Path $Root "src") (Join-Path $Stage "src") -Recurse -Force
+foreach ($item in @("chief.py", "chief.bat", "start_chief.vbs", "pyproject.toml", "README.md", "ROADMAP.md")) {
+    $srcPath = Join-Path $Root $item
+    if (Test-Path $srcPath) { Copy-Item $srcPath $Stage -Force }
+}
+Copy-Item (Join-Path $Root "chief") (Join-Path $Stage "chief") -Recurse -Force -Exclude @("__pycache__", "*.pyc")
+Copy-Item (Join-Path $Root "src") (Join-Path $Stage "src") -Recurse -Force -Exclude @("__pycache__", "*.pyc")
+if (Test-Path (Join-Path $Root "docs")) {
+    Copy-Item (Join-Path $Root "docs") (Join-Path $Stage "docs") -Recurse -Force
+}
 
 function Invoke-CodeSign([string]$FilePath) {
-    if (-not $CertThumbprint) {
-        Write-Host "  (Skipping Authenticode sign for $(Split-Path -Leaf $FilePath): CHIEF_SIGN_CERT_THUMBPRINT unset)"
-        return
-    }
+    if ((-not $CertThumbprint) -or (-not (Test-Path $FilePath))) { return }
     $signtool = Get-Command signtool.exe -ErrorAction SilentlyContinue
     if (-not $signtool) { throw "signtool.exe not found on PATH while CHIEF_SIGN_CERT_THUMBPRINT was provided." }
     & $signtool.Source sign /sha1 $CertThumbprint /fd SHA256 /tr $TimestampUrl /td SHA256 $FilePath
 }
 
-Write-Host "[2/5] Signing native executable (if certificate configured)..."
-Invoke-CodeSign (Join-Path $Stage "ChiefShell.exe")
+Write-Host "[2/5] Generating rollback integrity manifest.json..."
+$ManifestFiles = @{}
+Get-ChildItem -Path $Stage -Recurse -File | ForEach-Object {
+    $rel = $_.FullName.Substring($Stage.Length + 1).Replace("\", "/")
+    $ManifestFiles[$rel] = (Get-FileHash -Algorithm SHA256 -Path $_.FullName).Hash.ToLowerInvariant()
+}
+$ManifestJson = @{ version = $Version; files = $ManifestFiles } | ConvertTo-Json -Depth 5
+Set-Content -Path (Join-Path $Stage "manifest.json") -Value $ManifestJson -Encoding UTF8
 
 Write-Host "[3/5] Creating portable archive..."
 $ZipPath = Join-Path $Dist "Chief-$Version-windows-x64.zip"
@@ -62,7 +72,7 @@ if ($wix) {
     Invoke-CodeSign $MsiPath
     $Artifacts += $MsiPath
 } else {
-    Write-Host "  (WiX CLI not installed; portable ZIP staged. Install WiX via 'dotnet tool install --global wix' for MSI output.)"
+    Write-Host "  (WiX CLI not installed; portable ZIP staged cleanly.)"
 }
 
 Write-Host "[5/5] Generating SHA256SUMS..."

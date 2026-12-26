@@ -1,6 +1,6 @@
-# Chief v3.2 (CHIEF 4.0 Autonomous Track — Phase 1 Control Plane)
+# CHIEF 4.0 — Windows-First Autonomous Real-Time Desktop Agent
 
-A local-first Windows 11 desktop AI agent combining an **Ultron Crimson Holographic HUD**, **Floating 3D Neural Orb**, **continuous offline-first Whisper voice control + Indian Neural TTS**, **Windows UI Automation target clicking**, **Windows File Explorer local search**, **single-tab browser/YouTube reuse**, and the **CHIEF 4.0 Safety Control Plane** (`SessionManager`, `EventBus`, `<50 ms` `StopController` with `2×Esc` & human mouse takeover, and central `PolicyGate`).
+A local-first Windows 10/11 autonomous desktop computer agent combining an **Ultron Crimson Holographic HUD**, **Floating 3D Neural Orb**, **click-through Win32 desktop annotation overlay (`Teach` / `Do` / `Confirm` modes)**, **continuous offline-first Whisper voice control + live TTS barge-in + mid-task plan revision**, **semantic Windows UI Automation (`Invoke`/`Value`/`Toggle`/`Select`) + ephemeral Windows OCR fallback**, **optional Playwright DOM locator & cited research skill**, **crash-resumable task checkpoints**, **semantic reusable macros**, and an **impossible-to-bypass Safety Control Plane** (`PolicyGate`, parameter-bound 60s approvals, `<50 ms` `2×Esc` emergency stop, and physical human mouse takeover).
 
 ## Quick Start
 - **Launch Chief (Floating 3D Crimson Orb + Holographic HUD + System Tray):**
@@ -11,25 +11,26 @@ A local-first Windows 11 desktop AI agent combining an **Ultron Crimson Holograp
 - **Start Orb & Tray quietly (no HUD popup):** `chief gui --tray-only`
 - **Classic Tkinter Crimson HUD fallback:** `chief gui --tk`
 - **Readiness Doctor:** `chief doctor`
+- **Stage Latency Profiler (p50 / p95):** `chief bench --profile`
 - **Live Microphone & Whisper Diagnostic:** `.\.venv\Scripts\python.exe mic_test.py`
 - **Live Screen Vision Check:** `.\.venv\Scripts\python.exe upgrade_chief.py check`
 - **Dry-Run CLI Task:** `chief run --dry-run --text "open notepad and write hello"`
 
-## Shipped & Verified Capabilities (`v3.2.0` + `CHIEF 4.0 Phase 1`)
-- **Interaction Shell (`chief/desktop.py`, `chief/hud_html.py`):** Frameless Edge `--app` Crimson Holographic HUD (with duplicate-window deduplication), 60 FPS 3D Neural Sphere, Floating 3D Desktop Orb (`ChiefOrbWidget`), and Windows System Tray (`pystray`).
-- **CHIEF 4.0 Phase 1 Control Plane (`chief/contracts.py`, `chief/session.py`, `chief/policy.py`):**
-  - Authoritative `SessionManager` & local `<1 ms` `EventBus` shared across HUD, Voice, CLI, MCP, and WebSocket.
-  - Central `PolicyGate` enforcing `PermissionScope`, `RiskLevel` (`low / medium / high / critical`), `Local-Only` privacy lock, `ShareConsentStore` cloud egress checks, stale-target observation expiry (`TargetRef.is_stale()`), protected file-path boundaries, and `<untrusted_data>` prompt-injection framing.
-  - Single-use, 60s-expiring, parameter-bound `ApprovalRequest` gates for high/critical operations.
-  - Priority `StopController`: global `2×Esc` within 1.0s and physical human mouse takeover (`>75 px` deviation or `(0, 0)` corner slam in `drive` mode) abort active tasks and call `release_all_inputs()` in `<50 ms`.
-  - Localhost origin & bearer-token guards on HTTP HUD, MCP HTTP, and WebSocket Brain (`127.0.0.1`).
-- **Windows Computer & App Control (`chief/executor.py`, `chief/pc_tools.py`, `chief/router.py`):**
-  - Windows UI Automation target-first center clicking (`WindowsUIABackend`) with visual-coordinate fallback and hard `IsPassword` refusal on named lookup, coordinate hit-test, and focused typing.
-  - App-first launching (installed `.exe`, UWP Store apps, Start Menu `.lnk` cache, existing-window focus deduplication) before web fallback.
-  - Local **Windows File Explorer** search & open (`Desktop`, `Downloads`, `Documents`, `Pictures`, `Videos`, `Music`, `OneDrive`, plus `search-ms:` fallback; executables highlighted safely with `/select,` instead of auto-running).
-  - Single-tab Chrome/Edge reuse (`Ctrl+L` navigation), organic YouTube watch resolution, Win32 media transport keys, WMI brightness, CoreAudio/Win32 volume & mute, and pre-filled Gmail draft composition.
-- **Voice & Speech (`chief/voice.py`):**
-  - Unbroken single-stream `sounddevice` capture, offline-first `faster-whisper` (`tiny.en` wake detector + `small.en` command/clean-dictation transcriber), and pipelined `ChiefTTS` (`en-IN-PrabhatNeural`, `Neerja`, Hindi, Telugu, and Ultron metallic DSP).
+## Shipped & Verified Architecture (`CHIEF 4.0.0` — 72 Automated Tests, `A01`–`A18` Green)
+- **Control Plane & Safety Gate (`chief/contracts.py`, `chief/session.py`, `chief/policy.py`, `chief/safety_hardening.py`):**
+  - Authoritative `SessionManager` & `<1 ms` local `EventBus` shared across HUD, Voice, CLI, MCP, and WebSocket.
+  - Central `PolicyGate` enforcing `PermissionScope`, `RiskLevel` (`low / medium / high / critical`), `Local-Only` privacy lock, `ShareConsentStore` cloud consent, stale `TargetRef` observation expiry, UNC/ADS/reserved-device/browser-vault path blocks (`A18`), and 15-second `DuplicateSubmitShield`.
+  - Single-use, 60-second parameter-bound `ApprovalRequest` cards (`A14`) and `quarantine_injected_plan()` blocking poisoned screen/web prompt-injection hijacks (`A11`).
+  - Priority `StopController`: global `2×Esc` within 1.0s (`A08`) and physical human mouse takeover (`>75 px` deviation or `(0, 0)` corner slam, `A09`) abort active tasks and call `release_all_inputs()` in `<50 ms`.
+- **Perception, UIA Patterns & Centralized `InputBroker` (`chief/perception.py`, `chief/uia_adapter.py`, `chief/input_broker.py`, `chief/verifier.py`):**
+  - Timestamped `DesktopState`, multi-monitor/DPI metadata, `256×160` tile `changed_regions`, secure-desktop/UAC auto-pause, `automation_id`-first UIA tree & pattern actuation (`A01`, `A02`), fresh pre-click re-resolution (`A12`), and leak-free ephemeral `Windows.Media.Ocr` fallback.
+  - Interruptible smooth pointer trajectories (`instant`, `fast`, `balanced`, `slow`, `teach`), pre-type held-modifier & password focus shield (`A15`), deterministic `TextWorkspaceAdapter` (`A03`) / `WindowLayoutAdapter` / `SettingsAdapter`, and truthful `PostconditionVerifier` (`VERIFIED` vs `ATTEMPTED_UNVERIFIED` vs `PARTIAL`, `A13`).
+- **Task-Graph Planner, Real-Time Voice Collaboration & Overlay (`chief/tools.py`, `chief/planner.py`, `chief/voice.py`, `chief/overlay.py`, `chief/hud_html.py`):**
+  - 18-tool schema-validated `ToolRegistry` + acyclic `TaskGraph` `ClosedLoopOrchestrator` with 1 safe idempotent retry, structured `fallback_node` recovery, and `LoopCircuitBreaker`.
+  - Live voice barge-in during TTS/execution with speaker anti-echo filtering (`A05`), streaming partial transcripts & hybrid voice/text turn ledger (`A06`), and in-flight mid-task plan revision (`append` / `correction` / `replace`, `A07`) preserving 100% of completed steps.
+  - Click-through Win32 annotation overlay (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE` + `WDA_EXCLUDEFROMCAPTURE`) for **Teach Mode** (`A10`), **Do Mode**, and **Confirm Mode**, plus Ultron HUD Task Timeline, Pause/Resume, and interactive Approval Cards.
+- **Browser Skills, Checkpoints, Macros & Profiler (`chief/browser_pw.py`, `chief/macros.py`, `chief/profiler.py`):**
+  - Optional Playwright DOM locator & cited Markdown web research skill (`A04`), crash-resumable `TaskCheckpointStore` (`A16`), semantic `MacroRecorder` with mandatory `dry-run` preview (`A17`), and p50/p95 stage profiler + WiX rollback verifier (`docs/ARCHITECTURE_CHIEF4.md`).
 
 ## Hotkeys & Emergency Controls
 | Control | Action |
@@ -41,7 +42,8 @@ A local-first Windows 11 desktop AI agent combining an **Ultron Crimson Holograp
 | `Ctrl + Alt + Space` | Toggle listening / interrupt Chief |
 
 ## Known Limitations (Disclosed Honestly)
-- Some custom/GPU-rendered apps expose partial UI Automation trees and fall back to screenshot coordinates (`1600px / q85`).
+- Elevated Administrator windows enforce Windows UIPI (`AccessDenied`); an unprivileged Chief process detects and reports UIPI cleanly rather than bypassing UAC.
+- Custom/GPU-rendered apps with sparse UIA trees fall back to `Windows.Media.Ocr` or `1600px / q85` visual coordinates.
 - `background` mode fails closed on Windows rather than faking background clicks that steal focus.
-- Cloud vision/chat models transmit masked screen crops or prompts to your configured provider (`GEMINI_API_KEY` / `OPENAI_API_KEY`, read only from env or Windows Credential Manager); enable `Local-Only` mode for strict zero-cloud operation.
-- CHIEF never operates across locked Windows sessions, UAC secure desktop prompts, CAPTCHAs, or password fields.
+- Optional `playwright` DOM automation activates automatically if `playwright` is installed; otherwise browser tasks use Chief's UIA + single-tab Chrome/Edge controller (`0` mandatory extra packages).
+- CHIEF never operates across locked sessions, UAC secure desktops, CAPTCHAs, or password/credential fields.
