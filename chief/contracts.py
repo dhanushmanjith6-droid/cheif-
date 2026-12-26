@@ -301,6 +301,12 @@ class TaskState:
     plan_version: int = 1
     steps: list[PlanStep] = field(default_factory=list)
     current_step_idx: int = 0
+    current_action_desc: str = ""
+    next_action_desc: str = ""
+    confidence: float = 1.0
+    assumptions: list[str] = field(default_factory=list)
+    blockers: list[str] = field(default_factory=list)
+    time_budget_s: float = 180.0
     created_at: float = field(default_factory=time.monotonic)
     cancel_token: CancellationToken = field(default_factory=CancellationToken)
 

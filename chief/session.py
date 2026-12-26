@@ -567,6 +567,11 @@ class SessionManager:
                     "status": task.status,
                     "mode": task.mode,
                     "plan_version": task.plan_version,
+                    "current_action": task.current_action_desc,
+                    "next_action": task.next_action_desc,
+                    "confidence": round(float(task.confidence), 2),
+                    "assumptions": list(task.assumptions),
+                    "blockers": list(task.blockers),
                     "steps": [
                         {"step_id": s.step_id, "description": s.description, "status": s.status, "risk": s.risk_level.value}
                         for s in task.steps

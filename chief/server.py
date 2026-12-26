@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import CHIEF_VERSION
+from .contracts import PermissionScope
 from .executor import ChiefEngine
 from .policy import is_trusted_local_origin
 from .providers import select_best_model
@@ -136,6 +137,17 @@ MCP_TOOLS: list[dict[str, Any]] = [
 ]
 
 
+MCP_TOOL_SCOPES: dict[str, PermissionScope] = {
+    "freefall_observe": PermissionScope.OBSERVE,
+    "chief_get_ui_tree": PermissionScope.OBSERVE,
+    "chief_explain_screen": PermissionScope.OBSERVE,
+    "chief_list_tools": PermissionScope.OBSERVE,
+    "freefall_run_task": PermissionScope.CONTROL_UI,
+    "chief_run_plan": PermissionScope.CONTROL_UI,
+    "freefall_set_mode": PermissionScope.CONTROL_UI,
+}
+
+
 class ChiefMCPServer:
     def __init__(self, *, mode: str = "dry-run", provider: str | None = None, engine: ChiefEngine | None = None) -> None:
         self.mode = mode if mode in MODES else "dry-run"
@@ -159,6 +171,12 @@ class ChiefMCPServer:
         return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
 
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        # Local per-tool PermissionScope validation (§3.F & §6 Page 7 — `freefall_stop` is ALWAYS allowed!)
+        req_scope = MCP_TOOL_SCOPES.get(name)
+        if req_scope is not None and not self.engine.session_mgr.has_scope(req_scope):
+            reason = f"MCP tool '{name}' denied locally: missing permission scope '{req_scope.value}'."
+            self.engine.session_mgr.record_audit("mcp_scope_denied", risk_level="medium", status="denied", summary=reason)
+            return {"ok": False, "error": reason, "required_scope": req_scope.value}
         if name == "freefall_observe":
             im = capture_screen()
             fg = self.engine.perception._window_fn()

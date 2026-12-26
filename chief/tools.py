@@ -12,6 +12,7 @@ Implements §07:
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,8 +31,9 @@ from .contracts import (
 )
 from .input_broker import InputBroker, SavedWindowPlacement, SettingsAdapter, TextWorkspaceAdapter, WindowLayoutAdapter
 from .perception import PerceptionService
-from .policy import PolicyGate, classify_action
+from .policy import PolicyGate, classify_action, detect_prompt_injection
 from .session import SessionManager
+from .skydive_extensions import ApprovedPreferenceStore, SpreadsheetAdapter, TaskWorkingMemory
 from .storage import DATA_DIR
 from .verifier import PostconditionVerifier
 
@@ -46,6 +48,9 @@ class ToolContext:
     workspace: TextWorkspaceAdapter
     window_layout: WindowLayoutAdapter
     browser: PlaywrightBrowserAdapter | None = None
+    spreadsheet: SpreadsheetAdapter | None = None
+    working_memory: TaskWorkingMemory = field(default_factory=TaskWorkingMemory)
+    preferences: ApprovedPreferenceStore | None = None
     saved_placements: dict[int, SavedWindowPlacement] = field(default_factory=dict)
     app_launcher: Callable[[str], tuple[bool, str]] | None = None
 
@@ -434,6 +439,141 @@ def _handle_browser_extract_cited(req: ActionRequest, ctx: ToolContext) -> Actio
     )
 
 
+def _handle_extract_web_value(req: ActionRequest, ctx: ToolContext) -> ActionResult:
+    """Extract a matching value from a browser page into short-term `TaskWorkingMemory` (§7 Cross-app copy)."""
+    t0 = time.monotonic()
+    pw = ctx.browser or PlaywrightBrowserAdapter(ctx.session_mgr)
+    url = str(req.parameters.get("url") or "").strip()
+    pattern = str(req.parameters.get("pattern") or "").strip()
+    slot = str(req.parameters.get("slot") or "copied_value").strip()
+
+    if url:
+        nav = pw.navigate(url)
+        if nav.status in ("denied", "failed"):
+            return nav
+    drv, err = pw._get_driver()
+    if drv is None:
+        return ActionResult(action_id=req.action_id, status="failed", truth=ResultTruth.FAILED, started_at=t0, finished_at=time.monotonic(), error_code=ErrorCode.TARGET_NOT_FOUND, error_message=err)
+
+    raw_body = drv.extract_text()
+    safe_lines = [ln.strip() for ln in raw_body.splitlines() if ln.strip() and not detect_prompt_injection(ln)]
+    clean_body = "\n".join(safe_lines)
+
+    extracted = ""
+    if pattern:
+        try:
+            m = re.search(pattern, clean_body, re.IGNORECASE)
+            if m:
+                extracted = (m.group(1) if m.lastindex else m.group(0)).strip()
+        except re.error as exc:
+            return ActionResult(action_id=req.action_id, status="failed", truth=ResultTruth.FAILED, started_at=t0, finished_at=time.monotonic(), error_code=ErrorCode.AMBIGUOUS_RESULT, error_message=f"Invalid regex pattern: {exc}")
+    else:
+        extracted = safe_lines[0][:200] if safe_lines else ""
+
+    if not extracted:
+        return ActionResult(
+            action_id=req.action_id,
+            status="failed",
+            truth=ResultTruth.FAILED,
+            started_at=t0,
+            finished_at=time.monotonic(),
+            error_code=ErrorCode.TARGET_NOT_FOUND,
+            error_message=f"No value matching '{pattern}' found on web page.",
+        )
+
+    ctx.working_memory.put(slot, extracted, source=drv.current_url() or url or "web_page")
+    return ActionResult(
+        action_id=req.action_id,
+        status="verified",
+        truth=ResultTruth.VERIFIED,
+        started_at=t0,
+        finished_at=time.monotonic(),
+        target_observed=f"working_memory[{slot}]",
+        postcondition_evidence=f"{slot}={extracted}",
+    )
+
+
+def _handle_write_spreadsheet_cell(req: ActionRequest, ctx: ToolContext) -> ActionResult:
+    """Write a literal or `TaskWorkingMemory` value into a target `.csv`/`.tsv` cell and verify on disk (§7)."""
+    t0 = time.monotonic()
+    sheet = ctx.spreadsheet or SpreadsheetAdapter(ctx.workspace.workspace_root)
+    rel_path = str(req.parameters.get("path") or "").strip()
+    cell = str(req.parameters.get("cell") or "").strip()
+    mem_slot = str(req.parameters.get("from_working_memory") or "").strip()
+
+    if mem_slot:
+        val = ctx.working_memory.get(mem_slot)
+        if val is None:
+            return ActionResult(
+                action_id=req.action_id,
+                status="failed",
+                truth=ResultTruth.FAILED,
+                started_at=t0,
+                finished_at=time.monotonic(),
+                error_code=ErrorCode.TARGET_NOT_FOUND,
+                error_message=f"Working memory slot '{mem_slot}' is empty.",
+            )
+    else:
+        val = str(req.parameters.get("value") or "")
+
+    ok_w, resolved, msg = sheet.write_cell(rel_path, cell, val)
+    if not ok_w or resolved is None:
+        is_pol = "Blocked" in msg or "outside allowed" in msg
+        return ActionResult(
+            action_id=req.action_id,
+            status="denied" if is_pol else "failed",
+            truth=ResultTruth.BLOCKED if is_pol else ResultTruth.FAILED,
+            started_at=t0,
+            finished_at=time.monotonic(),
+            error_code=ErrorCode.BLOCKED_BY_POLICY if is_pol else ErrorCode.AMBIGUOUS_RESULT,
+            error_message=msg,
+        )
+
+    ok_r, disk_val, _ = sheet.read_cell(resolved, cell)
+    verified = ok_r and (disk_val == val)
+    return ActionResult(
+        action_id=req.action_id,
+        status="verified" if verified else "failed",
+        truth=ResultTruth.VERIFIED if verified else ResultTruth.FAILED,
+        started_at=t0,
+        finished_at=time.monotonic(),
+        target_observed=f"{resolved.name}!{cell.upper()}",
+        postcondition_evidence=f"{cell.upper()}={disk_val}",
+        error_code=ErrorCode.NONE if verified else ErrorCode.AMBIGUOUS_RESULT,
+    )
+
+
+def _handle_read_spreadsheet_cell(req: ActionRequest, ctx: ToolContext) -> ActionResult:
+    t0 = time.monotonic()
+    sheet = ctx.spreadsheet or SpreadsheetAdapter(ctx.workspace.workspace_root)
+    rel_path = str(req.parameters.get("path") or "").strip()
+    cell = str(req.parameters.get("cell") or "").strip()
+    ok_r, val, err = sheet.read_cell(rel_path, cell)
+    if not ok_r:
+        is_pol = "Blocked" in err or "outside allowed" in err
+        return ActionResult(
+            action_id=req.action_id,
+            status="denied" if is_pol else "failed",
+            truth=ResultTruth.BLOCKED if is_pol else ResultTruth.FAILED,
+            started_at=t0,
+            finished_at=time.monotonic(),
+            error_code=ErrorCode.BLOCKED_BY_POLICY if is_pol else ErrorCode.TARGET_NOT_FOUND,
+            error_message=err,
+        )
+    slot = str(req.parameters.get("save_to_slot") or "").strip()
+    if slot:
+        ctx.working_memory.put(slot, val, source=f"{rel_path}!{cell.upper()}")
+    return ActionResult(
+        action_id=req.action_id,
+        status="verified",
+        truth=ResultTruth.VERIFIED,
+        started_at=t0,
+        finished_at=time.monotonic(),
+        target_observed=f"{rel_path}!{cell.upper()}",
+        postcondition_evidence=val,
+    )
+
+
 # ---------------------------------------------------------------------------
 # ToolRegistry
 # ---------------------------------------------------------------------------
@@ -525,6 +665,9 @@ class ToolRegistry:
             "restore_window": "move_window",
             "verify_postcondition": "observe",
             "browser_extract_cited": "open",
+            "extract_web_value": "open",
+            "write_spreadsheet_cell": "write_file",
+            "read_spreadsheet_cell": "read_file",
         }
         pol_act = policy_action_map.get(name, name)
         dyn_risk, dyn_scope = classify_action(pol_act, clean_params)
@@ -737,10 +880,11 @@ class ToolRegistry:
         self.register(
             ToolSpec(
                 name="type_text",
-                description="Type text into the verified focused non-password input field (non-idempotent).",
+                description="Type text into the verified focused non-password input field (checks expected_window focus if specified).",
                 handler=_handle_uia_pattern("type"),
                 required_params=("text",),
-                param_types={"text": str},
+                optional_params=("expected_window", "expected_app"),
+                param_types={"text": str, "expected_window": str, "expected_app": str},
                 risk_level=RiskLevel.MEDIUM,
                 required_scope=PermissionScope.CONTROL_UI,
                 idempotent=False,
@@ -882,6 +1026,46 @@ class ToolRegistry:
                 idempotent=True,
             )
         )
+        self.register(
+            ToolSpec(
+                name="extract_web_value",
+                description="Read a specific value matching a regex/pattern from a browser page into short-term working memory.",
+                handler=_handle_extract_web_value,
+                optional_params=("url", "pattern", "slot"),
+                param_types={"url": str, "pattern": str, "slot": str},
+                risk_level=RiskLevel.LOW,
+                required_scope=PermissionScope.BROWSER_NET,
+                idempotent=True,
+                mutating=False,
+            )
+        )
+        self.register(
+            ToolSpec(
+                name="write_spreadsheet_cell",
+                description="Enter a literal or working-memory value into a workspace spreadsheet (.csv/.tsv) A1 cell and verify.",
+                handler=_handle_write_spreadsheet_cell,
+                required_params=("path", "cell"),
+                optional_params=("value", "from_working_memory"),
+                param_types={"path": str, "cell": str, "value": str, "from_working_memory": str},
+                risk_level=RiskLevel.MEDIUM,
+                required_scope=PermissionScope.WRITE_FILES,
+                idempotent=True,
+            )
+        )
+        self.register(
+            ToolSpec(
+                name="read_spreadsheet_cell",
+                description="Read an A1 cell value from a workspace spreadsheet (.csv/.tsv).",
+                handler=_handle_read_spreadsheet_cell,
+                required_params=("path", "cell"),
+                optional_params=("save_to_slot",),
+                param_types={"path": str, "cell": str, "save_to_slot": str},
+                risk_level=RiskLevel.LOW,
+                required_scope=PermissionScope.READ_FILES,
+                idempotent=True,
+                mutating=False,
+            )
+        )
 
 
 def build_default_tool_registry(
@@ -893,6 +1077,7 @@ def build_default_tool_registry(
     verifier: PostconditionVerifier,
     workspace_root: Path | None = None,
     browser: PlaywrightBrowserAdapter | None = None,
+    preferences: ApprovedPreferenceStore | None = None,
     app_launcher: Callable[[str], tuple[bool, str]] | None = None,
 ) -> ToolRegistry:
     ws_dir = workspace_root or (DATA_DIR / "workspace")
@@ -905,6 +1090,8 @@ def build_default_tool_registry(
         workspace=TextWorkspaceAdapter(ws_dir),
         window_layout=WindowLayoutAdapter(),
         browser=browser or PlaywrightBrowserAdapter(session_mgr),
+        spreadsheet=SpreadsheetAdapter(ws_dir),
+        preferences=preferences,
         app_launcher=app_launcher,
     )
     return ToolRegistry(ctx)

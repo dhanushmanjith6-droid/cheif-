@@ -101,27 +101,39 @@ class BreakerTrip:
 
 
 class LoopCircuitBreaker:
-    """Bounds maximum executed steps per task and halts repeated identical failing loops (§08.5 & §14)."""
+    """Bounds maximum executed steps, task duration budget, and repeated identical failing loops (§08.5 & §3.C)."""
 
     def __init__(
         self,
         *,
         max_steps_per_task: int = 30,
         max_identical_failures: int = 3,
+        max_duration_s: float = 180.0,
+        started_at: float | None = None,
     ) -> None:
         self.max_steps_per_task = max(3, int(max_steps_per_task))
         self.max_identical_failures = max(2, int(max_identical_failures))
+        self.max_duration_s = max(0.05, float(max_duration_s))
         self._lock = threading.Lock()
+        self._started_at: float = time.monotonic() if started_at is None else float(started_at)
         self._steps_executed: int = 0
         self._recent_failures: deque[str] = deque(maxlen=12)
 
     def reset(self) -> None:
         with self._lock:
+            self._started_at = time.monotonic()
             self._steps_executed = 0
             self._recent_failures.clear()
 
-    def before_step(self) -> BreakerTrip:
+    def before_step(self, *, now: float | None = None) -> BreakerTrip:
+        ts = time.monotonic() if now is None else float(now)
         with self._lock:
+            if (ts - self._started_at) > self.max_duration_s:
+                return BreakerTrip(
+                    True,
+                    ErrorCode.TIMEOUT,
+                    f"Task time-budget circuit breaker tripped: exceeded {self.max_duration_s:.1f}s limit.",
+                )
             if self._steps_executed >= self.max_steps_per_task:
                 return BreakerTrip(
                     True,

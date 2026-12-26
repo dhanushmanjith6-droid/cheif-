@@ -51,6 +51,12 @@ _STOP_UTTERANCE_RE = re.compile(
     r"^(?:(?:hey\s+|ok\s+|okay\s+)?chief[\s,:-]+)?(?:stop|cancel|abort|halt|quit|emergency\s+stop|ruko|bas)[.!?]*$",
     re.IGNORECASE,
 )
+_HOLD_UTTERANCE_RE = re.compile(
+    r"^(?:(?:hey\s+|ok\s+|okay\s+)?chief[\s,:-]+)?(?:pause(?:\s+task)?|hold\s+on|wait\s+a\s+(?:second|moment|sec)|"
+    r"(?:do\s+not|don'?t)\s+(?:send|submit|publish|delete|pay|buy)(?:\s+(?:it|that|this))?(?:\s+yet)?|"
+    r"wait\s+before\s+(?:sending|submitting|deleting))[.!?]*$",
+    re.IGNORECASE,
+)
 _REPLACE_PREFIX_RE = re.compile(
     r"^(?:(?:hey\s+|ok\s+|okay\s+)?chief[\s,:-]+)?(?:scratch\s+that|forget\s+that|never\s*mind(?:\s+that)?|abort\s+that\s+and|start\s+over(?:\s+and)?|new\s+task)[\s,:-]+([\s\S]+)$",
     re.IGNORECASE,
@@ -73,6 +79,8 @@ def classify_mid_task_utterance(text: str) -> tuple[str, str]:
         return "ignore", ""
     if _STOP_UTTERANCE_RE.match(raw):
         return "stop", ""
+    if _HOLD_UTTERANCE_RE.match(raw):
+        return "hold", raw
 
     m_rep = _REPLACE_PREFIX_RE.match(raw)
     if m_rep and m_rep.group(1).strip():
@@ -595,12 +603,16 @@ class ClosedLoopOrchestrator:
         checkpoint_store: Any = None,
         max_steps_per_task: int = 30,
         max_identical_failures: int = 3,
+        max_duration_s: float = 180.0,
+        pause_on_unexpected_dialog: bool = True,
     ) -> None:
         self.registry = registry
         self.planner = planner or TaskPlanner(registry)
         self.checkpoint_store = checkpoint_store
         self.max_steps_per_task = max(3, int(max_steps_per_task))
         self.max_identical_failures = max(2, int(max_identical_failures))
+        self.max_duration_s = max(0.05, float(max_duration_s))
+        self.pause_on_unexpected_dialog = bool(pause_on_unexpected_dialog)
         self._rev_lock = threading.RLock()
         self._active_graph: TaskGraph | None = None
         self._active_task: TaskState | None = None
@@ -632,6 +644,30 @@ class ClosedLoopOrchestrator:
                 task.cancel_token.cancel(f"{modality}_stop")
                 sm.record_audit("mid_task_stop", task_id=task.task_id, status="stopped", summary=f"Stopped via {modality}")
                 return {"handled_in_flight": True, "revision_kind": "stop", "plan_version": graph.version, "message": "Stopped active task."}
+
+            if kind == "hold":
+                from .safety_hardening import is_submit_like_action
+                from .contracts import ActionRequest
+
+                low_hold = clean_goal.lower()
+                if any(w in low_hold for w in ("send", "submit", "publish", "delete", "pay", "buy")):
+                    removed = 0
+                    kept_nodes: list[TaskNode] = []
+                    for n in graph.nodes:
+                        if n.status == "queued" and is_submit_like_action(ActionRequest(action_type=n.tool_name, parameters=n.parameters)):
+                            removed += 1
+                            continue
+                        kept_nodes.append(n)
+                    graph.nodes = kept_nodes
+                    graph.version += 1
+                    task.plan_version = graph.version
+                    task.steps = graph.to_plan_steps(self.registry)
+                    msg_h = f"Held back {removed} pending send/submit step(s) per your instruction; draft steps preserved."
+                    sm.record_audit("mid_task_hold_send", task_id=task.task_id, status="held", summary=msg_h)
+                    return {"handled_in_flight": True, "revision_kind": "hold", "removed_submit_steps": removed, "plan_version": graph.version, "message": msg_h}
+
+                sm.set_paused(True)
+                return {"handled_in_flight": True, "revision_kind": "hold", "plan_version": graph.version, "message": "Paused active task; say or click Resume when ready."}
 
             if kind == "ignore" or not clean_goal:
                 return {"handled_in_flight": False, "revision_kind": "ignore", "clean_goal": ""}
@@ -763,7 +799,11 @@ class ClosedLoopOrchestrator:
         breaker = LoopCircuitBreaker(
             max_steps_per_task=self.max_steps_per_task,
             max_identical_failures=self.max_identical_failures,
+            max_duration_s=min(self.max_duration_s, float(task.time_budget_s or self.max_duration_s)),
+            started_at=task.created_at,
         )
+        initial_win = ctx.perception._window_fn()
+        initial_dialog_key = initial_win.identity_key if initial_win.is_modal_dialog else ""
 
         try:
             idx = 0
@@ -810,7 +850,42 @@ class ClosedLoopOrchestrator:
                     idx += 1
                     continue
 
-                # 3) Runaway-loop circuit breaker check + execute step with bounded idempotent recovery
+                # 2b) Unexpected Modal/Permission/Confirmation Dialog Guard (Skydive §3.C & §7 Page 8)
+                spec_cur = self.registry.get(node.tool_name)
+                if mode == "drive" and self.pause_on_unexpected_dialog and (spec_cur is None or spec_cur.mutating):
+                    live_win = ctx.perception._window_fn()
+                    if live_win.is_modal_dialog and live_win.identity_key != initial_dialog_key:
+                        tgt_str = str(node.parameters.get("target") or node.parameters.get("name") or "").lower()
+                        dlg_title = (live_win.title or live_win.class_name or "Modal Dialog").strip()
+                        if not tgt_str or tgt_str not in dlg_title.lower():
+                            ctx.perception.invalidate_cache()
+                            dlg_bundle = ctx.perception.observe(include_screenshot=False, include_uia=True, run_ocr="never")
+                            btns = [
+                                n_ui.name
+                                for n_ui in (dlg_bundle.uia_snapshot.nodes if dlg_bundle.uia_snapshot else [])
+                                if n_ui.name and n_ui.role in ("button", "link", "menuitem")
+                            ][:5]
+                            btn_hint = f" Visible options: {', '.join(btns)}." if btns else ""
+                            blocker_msg = (
+                                f"Paused for unexpected dialog '{dlg_title}' ({live_win.process_name or 'Windows'}).{btn_hint} "
+                                "Please review and instruct Chief how to proceed."
+                            )
+                            with self._rev_lock:
+                                node.status = "blocked"
+                                task.status = "waiting_for_user"
+                                task.blockers.append(blocker_msg)
+                                for rem in graph.nodes[idx + 1 :]:
+                                    if rem.status == "queued":
+                                        rem.status = "skipped"
+                            last_err_code = ErrorCode.AMBIGUOUS_RESULT
+                            last_err_msg = blocker_msg
+                            sm.record_audit("unexpected_dialog_paused", task_id=task.task_id, risk_level="medium", status="waiting_for_user", summary=blocker_msg)
+                            break
+
+                # 3) Runaway-loop & time-budget circuit breaker check + live HUD step/next-action metadata
+                with self._rev_lock:
+                    task.current_action_desc = node.description
+                    task.next_action_desc = graph.nodes[idx + 1].description if (idx + 1) < len(graph.nodes) else ""
                 trip_pre = breaker.before_step()
                 if trip_pre.tripped:
                     with self._rev_lock:
@@ -827,7 +902,10 @@ class ClosedLoopOrchestrator:
                     node.status = "active"
                 if self.checkpoint_store is not None:
                     self.checkpoint_store.save(task.task_id, graph, mode=mode, status="acting")
-                self._execute_node_with_recovery(node, task=task, mode=mode)
+                dep_was_dry_run = mode in ("dry-run", "guide") and any(
+                    (d in node_by_id) and node_by_id[d].status == "dry_run" for d in node.depends_on
+                )
+                self._execute_node_with_recovery(node, task=task, mode=mode, dep_was_dry_run=dep_was_dry_run)
                 trip_post = breaker.record_outcome(
                     node.tool_name,
                     node.parameters,
@@ -909,7 +987,14 @@ class ClosedLoopOrchestrator:
                     self._active_graph = None
                     self._active_task = None
 
-    def _execute_node_with_recovery(self, node: TaskNode, *, task: TaskState, mode: str) -> None:
+    def _execute_node_with_recovery(
+        self,
+        node: TaskNode,
+        *,
+        task: TaskState,
+        mode: str,
+        dep_was_dry_run: bool = False,
+    ) -> None:
         spec = self.registry.get(node.tool_name)
         is_idemp = node.idempotent if node.idempotent is not None else (spec.idempotent if spec is not None else False)
         max_attempts = 1 + (max(0, int(node.max_retries)) if is_idemp else 0)
@@ -954,6 +1039,18 @@ class ClosedLoopOrchestrator:
                 return
             if res.status == "cancelled" or res.error_code in (ErrorCode.CANCELLED, ErrorCode.USER_TAKEOVER):
                 node.status = "cancelled"
+                return
+            if dep_was_dry_run and res.error_code == ErrorCode.TARGET_NOT_FOUND:
+                node.result = ActionResult(
+                    action_id=res.action_id,
+                    status=mode,
+                    truth=ResultTruth.DRY_RUN,
+                    started_at=res.started_at,
+                    finished_at=res.finished_at,
+                    target_observed=res.target_observed or node.tool_name,
+                    postcondition_evidence=f"[{mode}] previewed post-mutation verification ({node.tool_name})",
+                )
+                node.status = "dry_run"
                 return
 
             # Failed: check if retryable OR if fallback node should run
@@ -1041,11 +1138,12 @@ class ClosedLoopOrchestrator:
             )
 
         if blocked_count > 0:
+            blk_status = "waiting_for_user" if task.status == "waiting_for_user" else "blocked"
             return OrchestrationReport(
                 ok=False,
                 task_id=task.task_id,
                 goal=graph.goal,
-                status="blocked",
+                status=blk_status,
                 truth=ResultTruth.BLOCKED,
                 plan_version=graph.version,
                 steps=graph.nodes,

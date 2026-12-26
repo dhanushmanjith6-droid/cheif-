@@ -179,6 +179,12 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
 }
 .jv-approval.show{display:flex}
 .jv-approval-title{font:600 11px/1.2 "Cascadia Mono",Consolas,monospace;letter-spacing:.18em;color:#ffc247;text-transform:uppercase}
+.jv-screen-ind{
+  display:none;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;
+  border:1px solid #3dffa8;background:rgba(12,48,28,.62);color:#3dffa8;
+  font:600 10px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.16em;text-transform:uppercase;
+}
+.jv-screen-ind.on{display:inline-flex}
 
 .jv-bar{
   position:relative;display:flex;gap:10px;align-items:center;
@@ -251,6 +257,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
       <div class="jv-sub" id="subline">Neural interface · online</div>
     </div>
     <div class="jv-top-right">
+      <div id="screen-indicator" class="jv-screen-ind" title="Screen observation active (privacy masks enforced)">● Screen Active</div>
       <div class="jv-clock">
         <span id="clk-time">--:--</span>
         <small id="clk-date">---</small>
@@ -325,6 +332,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
         <dt>Disk C:</dt><dd id="sys-disk">—</dd>
       </dl>
       <h2 class="jv-sub-h">Task Timeline <span id="plan-ver" style="color:var(--muted);letter-spacing:.12em">IDLE</span></h2>
+      <p id="next-step-hint" class="jv-hint" style="margin-bottom:6px;font-size:12px"></p>
       <ul id="task-timeline" class="jv-timeline"><li class="jv-hint" style="border:0;padding:0">No active multi-step plan.</li></ul>
       <div class="jv-ctrl-row">
         <button type="button" class="jv-chip" id="btn-pause-task">Pause Task</button>
@@ -761,12 +769,22 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
       populateSelect('set-mic', [['', 'Auto (Physical Mic)'], ...(st.catalog.mics || []).map((m) => [m, m])], cfg.mic || '');
     }
     const cp = st.control_plane || {};
+    document.getElementById('screen-indicator').classList.toggle('on', Boolean(st.screen_sharing_active));
     document.getElementById('set-local-only').checked = Boolean(cp.local_only);
     const tlEl = document.getElementById('task-timeline');
     const pvEl = document.getElementById('plan-ver');
+    const hintEl = document.getElementById('next-step-hint');
     const pauseBtn = document.getElementById('btn-pause-task');
     pauseBtn.textContent = cp.paused ? 'Resume Task' : 'Pause Task';
     pauseBtn.dataset.paused = cp.paused ? '1' : '0';
+    if (cp.active_task) {
+      const confPct = Math.round((cp.active_task.confidence ?? 1) * 100);
+      const nxt = cp.active_task.next_action ? ` · Next: ${cp.active_task.next_action}` : '';
+      const blk = (cp.active_task.blockers && cp.active_task.blockers.length) ? ` · Blocker: ${cp.active_task.blockers[0]}` : '';
+      hintEl.textContent = `Now: ${cp.active_task.current_action || cp.active_task.goal} (${confPct}% conf)${nxt}${blk}`;
+    } else {
+      hintEl.textContent = '';
+    }
     if (cp.active_task && Array.isArray(cp.active_task.steps) && cp.active_task.steps.length) {
       pvEl.textContent = 'v' + (cp.active_task.plan_version || 1);
       tlEl.innerHTML = '';

@@ -174,6 +174,7 @@ class InputBroker:
         held_modifiers_fn: Callable[[], set[str]] = _default_held_modifiers,
         focused_inspector: Callable[[], Any] | None = None,
         point_inspector: Callable[[int, int], Any] | None = None,
+        window_inspector: Callable[[], Any] | None = None,
     ) -> None:
         self.session_mgr = session_mgr
         self.uia = uia_adapter or UIAAdapter()
@@ -182,6 +183,7 @@ class InputBroker:
         self._held_modifiers_fn = held_modifiers_fn
         self._focused_inspector = focused_inspector
         self._point_inspector = point_inspector
+        self._window_inspector = window_inspector
         self.owns_pointer: bool = False
 
     def set_speed_profile(self, profile: str) -> str:
@@ -425,8 +427,27 @@ class InputBroker:
                         postcondition_evidence=f"{act}@({px},{py})",
                     )
 
-                # 3) Pre-verified Text Typing (§6.2)
+                # 3) Pre-verified Text Typing (§6.2 & Skydive §3.B target-application focus guard)
                 if act in ("type", "type_text"):
+                    expected_win = str(params.get("expected_window") or params.get("expected_app") or "").strip().lower()
+                    if expected_win and self._window_inspector is not None:
+                        fg = self._window_inspector()
+                        fg_title = str(getattr(fg, "title", "") or "").lower()
+                        fg_proc = str(getattr(fg, "process_name", "") or "").lower()
+                        if expected_win not in fg_title and expected_win not in fg_proc:
+                            return ActionResult(
+                                action_id=req.action_id,
+                                status="failed",
+                                truth=ResultTruth.FAILED,
+                                started_at=t0,
+                                finished_at=time.monotonic(),
+                                error_code=ErrorCode.STALE_STATE,
+                                error_message=(
+                                    f"Refused typing into wrong application: expected '{expected_win}', "
+                                    f"active window is '{getattr(fg, 'title', '') or fg_proc}'."
+                                ),
+                                retryable=False,
+                            )
                     held = self._held_modifiers_fn()
                     if held:
                         return ActionResult(

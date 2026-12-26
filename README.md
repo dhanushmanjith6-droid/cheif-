@@ -10,13 +10,13 @@ A local-first Windows 10/11 autonomous desktop computer agent combining an **Ult
   ```
 - **Start Orb & Tray quietly (no HUD popup):** `chief gui --tray-only`
 - **Classic Tkinter Crimson HUD fallback:** `chief gui --tk`
-- **Readiness Doctor:** `chief doctor`
+- **Readiness Doctor & Diagnostics Bundle:** `chief doctor` (or `chief doctor --bundle diag.json`)
 - **Stage Latency Profiler (p50 / p95):** `chief bench --profile`
 - **Live Microphone & Whisper Diagnostic:** `.\.venv\Scripts\python.exe mic_test.py`
 - **Live Screen Vision Check:** `.\.venv\Scripts\python.exe upgrade_chief.py check`
 - **Dry-Run CLI Task:** `chief run --dry-run --text "open notepad and write hello"`
 
-## Shipped & Verified Architecture (`CHIEF 4.0.0` — 72 Automated Tests, `A01`–`A18` Green)
+## Shipped & Verified Architecture (`CHIEF 4.0.0` — 80 Automated Tests, `A01`–`A18` + Skydive Acceptance Green)
 - **Control Plane & Safety Gate (`chief/contracts.py`, `chief/session.py`, `chief/policy.py`, `chief/safety_hardening.py`):**
   - Authoritative `SessionManager` & `<1 ms` local `EventBus` shared across HUD, Voice, CLI, MCP, and WebSocket.
   - Central `PolicyGate` enforcing `PermissionScope`, `RiskLevel` (`low / medium / high / critical`), `Local-Only` privacy lock, `ShareConsentStore` cloud consent, stale `TargetRef` observation expiry, UNC/ADS/reserved-device/browser-vault path blocks (`A18`), and 15-second `DuplicateSubmitShield`.

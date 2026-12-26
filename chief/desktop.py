@@ -283,6 +283,8 @@ class ChiefHUDServer:
                             ]
                         }
                     )
+                elif path == "/v1/chief/preferences":
+                    self._send_json({"ok": True, "preferences": app_ref.engine.preferences.list_preferences()})
                 elif path == "/v1/chief/art.png":
                     png = app_ref.get_art_png()
                     if not png:
@@ -364,6 +366,29 @@ class ChiefHUDServer:
                     act = str(body.get("action", "")).strip().lower()
                     app_ref.run_art_action_async(act)
                     self._send_json({"ok": True})
+                elif path == "/v1/chief/preferences":
+                    op = str(body.get("op") or "set").lower()
+                    key = str(body.get("key") or "")
+                    if op == "delete":
+                        ok_d = app_ref.engine.preferences.delete_preference(key)
+                        self._send_json({"ok": ok_d, "preferences": app_ref.engine.preferences.list_preferences()})
+                    elif op == "clear":
+                        n_c = app_ref.engine.preferences.clear_all()
+                        self._send_json({"ok": True, "cleared": n_c})
+                    else:
+                        ok_s, msg_s = app_ref.engine.preferences.set_preference(
+                            key,
+                            str(body.get("value") or ""),
+                            user_approved=bool(body.get("user_approved", True)),
+                        )
+                        self._send_json({"ok": ok_s, "message": msg_s, "preferences": app_ref.engine.preferences.list_preferences()})
+                elif path == "/v1/chief/history/delete":
+                    if body.get("clear_all"):
+                        n_del = app_ref.history.clear()
+                        self._send_json({"ok": True, "cleared": n_del})
+                    else:
+                        ok_h = app_ref.history.delete_task(str(body.get("task_id") or ""))
+                        self._send_json({"ok": ok_h})
                 else:
                     self._send_json({"error": "not found"}, status=404)
 
@@ -733,6 +758,7 @@ class ChiefDesktopApp:
             "telemetry": dict(self._telemetry),
             "reminders": self.engine.reminders.active()[:6],
             "art_version": art_v,
+            "screen_sharing_active": bool(self.engine.perception.screen_sharing_active or self.busy),
             "control_plane": self.engine.session_mgr.snapshot_control_plane(),
             "overlay": self.overlay.snapshot(),
         }

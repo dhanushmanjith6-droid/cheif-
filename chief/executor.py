@@ -70,6 +70,7 @@ from .providers import (
 )
 from .router import MODES, PaintSpec, RouteResult, route_step, split_commands
 from .session import SessionManager, StopController
+from .skydive_extensions import ApprovedPreferenceStore, WorkflowScheduler
 from .storage import (
     DATA_DIR,
     AppNotesStore,
@@ -1850,6 +1851,7 @@ class ChiefEngine:
             speed_profile=mouse_speed if mouse_speed in SPEED_PROFILES else "balanced",
             focused_inspector=getattr(self.uia, "inspect_focused", None),
             point_inspector=getattr(self.uia, "inspect_point", None),
+            window_inspector=self.perception._window_fn,
         )
         self.verifier = verifier or PostconditionVerifier(self.perception)
         self.consent = consent_store or ShareConsentStore()
@@ -1858,6 +1860,8 @@ class ChiefEngine:
             consent_store=self.consent,
             enforce_cloud_consent=enforce_cloud_consent,
         )
+        base_data = workspace_root.parent if workspace_root is not None else None
+        self.preferences = ApprovedPreferenceStore(base_data / "preferences.dpapi" if base_data else None)
         self.tools = tool_registry or build_default_tool_registry(
             session_mgr=self.session_mgr,
             policy=self.policy,
@@ -1865,9 +1869,10 @@ class ChiefEngine:
             broker=self.input_broker,
             verifier=self.verifier,
             workspace_root=workspace_root,
+            preferences=self.preferences,
             app_launcher=launch_app_detailed,
         )
-        base_data = workspace_root.parent if workspace_root is not None else None
+        self.working_memory = self.tools.context.working_memory
         self.checkpoints = TaskCheckpointStore(base_data / "checkpoints" if base_data else None)
         self.macros = MacroRecorder(base_data / "macros" if base_data else None)
         self.orchestrator = orchestrator or ClosedLoopOrchestrator(
@@ -1875,6 +1880,7 @@ class ChiefEngine:
             TaskPlanner(self.tools),
             checkpoint_store=self.checkpoints,
         )
+        self.scheduler = WorkflowScheduler(self.macros, self.orchestrator)
         self.session_mgr.bus.subscribe("emergency_stop", lambda _t, _d: self.abort_event.set())
         self.session_mgr.bus.subscribe("user_takeover", lambda _t, _d: self.abort_event.set())
         self.last_art_image: Image.Image | None = None

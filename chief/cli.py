@@ -106,6 +106,20 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
+    if getattr(args, "bundle", None) is not None:
+        from .skydive_extensions import build_diagnostics_bundle
+        from .storage import RotatingLog
+
+        eng = ChiefEngine()
+        out_fp = Path(args.bundle) if str(args.bundle).strip() else None
+        bundle = build_diagnostics_bundle(
+            session_mgr=eng.session_mgr,
+            history=eng.history,
+            logger=RotatingLog(),
+            out_path=out_fp,
+        )
+        print(json.dumps(bundle, indent=2))
+        return 0
     rep = run_doctor(args.provider)
     print(json.dumps({"ok": rep.ok, "checks": rep.checks}, indent=2) if args.json else rep.format_text())
     return 0 if rep.ok else 1
@@ -214,9 +228,10 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--target-app", default="")
     pr.add_argument("--exclude-app", action="append", default=[])
 
-    pd = sub.add_parser("doctor", help="Check screen capture, mic, neural voice, and API keys")
+    pd = sub.add_parser("doctor", help="Check screen capture, mic, neural voice, API keys, or export redacted diagnostics bundle")
     pd.add_argument("--provider", default=None)
     pd.add_argument("--json", action="store_true")
+    pd.add_argument("--bundle", nargs="?", const="", default=None, help="Export secret-scrubbed JSON diagnostics bundle")
 
     prep = sub.add_parser("replay", help="Print 6-clock timing table for the latest run")
     prep.add_argument("run_id", nargs="?", default=None)

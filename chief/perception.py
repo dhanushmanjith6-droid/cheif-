@@ -504,6 +504,7 @@ class PerceptionService:
         window_fn: Callable[[], WindowInfo] = get_foreground_window_info,
         ocr_fn: Callable[[Image.Image], list[OcrRegion]] = run_windows_ocr,
         uia_cache_ttl_s: float = 1.2,
+        max_fps: float = 0.0,
     ) -> None:
         self.session_id = session_id
         self.uia = uia_adapter or UIAAdapter()
@@ -511,6 +512,7 @@ class PerceptionService:
         self._window_fn = window_fn
         self._ocr_fn = ocr_fn
         self.uia_cache_ttl_s = max(0.1, float(uia_cache_ttl_s))
+        self.max_fps = max(0.0, float(max_fps))
 
         self._lock = threading.Lock()
         self._paused: bool = False
@@ -518,6 +520,17 @@ class PerceptionService:
         self._last_frame_ref: str = ""
         self._last_identity: str = ""
         self._cached_uia: UITreeSnapshot | None = None
+        self._last_capture_ts: float = 0.0
+        self._last_captured_frame: CapturedFrame | None = None
+
+    @property
+    def screen_sharing_active(self) -> bool:
+        """Return True when screen observation is unpaused and captured recently (§3.A screen-sharing indicator)."""
+        if self._paused:
+            return False
+        with self._lock:
+            ts = self._last_capture_ts
+        return ts > 0.0 and (time.monotonic() - ts) <= 6.0
 
     @property
     def is_paused(self) -> bool:
@@ -542,6 +555,7 @@ class PerceptionService:
         mask_passwords: bool = True,
         exclude_apps: tuple[str, ...] = (),
         private_app: str = "",
+        crop_to_window: bool = False,
     ) -> PerceptionBundle:
         now = time.monotonic()
         win = self._window_fn()
@@ -577,43 +591,59 @@ class PerceptionService:
         captured: CapturedFrame | None = None
         layout_invalidated = focus_changed
         if include_screenshot:
-            t_cap = time.monotonic()
-            raw_img = self._capture_fn()
-            masked_img, _ = apply_privacy_masks(
-                raw_img,
-                mask_passwords=mask_passwords,
-                exclude_apps=exclude_apps,
-                private_app=private_app,
-            )
-            cap_ms = (time.monotonic() - t_cap) * 1000.0
+            min_interval = (1.0 / self.max_fps) if self.max_fps > 0.0 else 0.0
             with self._lock:
-                prev_luma = self._last_luma
-            new_luma, diff_ratio, regions = compute_changed_regions(prev_luma, masked_img)
-            changed = (prev_luma is None) or (diff_ratio >= 0.0025)
-            with self._lock:
-                if changed:
-                    self._last_luma = new_luma
-                    digest = hashlib.sha256(new_luma[:4096]).hexdigest()[:12]
-                    self._last_frame_ref = f"frm_{int(now * 1000)}_{digest}"
-                frame_ref = self._last_frame_ref
-                # Major layout shift (>= 15% screen change) invalidates cached UIA element IDs (§5.2)
-                if diff_ratio >= 0.15:
-                    self._cached_uia = None
-                    layout_invalidated = True
-            captured = CapturedFrame(
-                image=masked_img,
-                timestamp=now,
-                display_id=win.monitor_id,
-                window_hwnd=win.hwnd,
-                width=masked_img.width,
-                height=masked_img.height,
-                dpi_scale=win.dpi_scale,
-                capture_ms=round(cap_ms, 2),
-                changed=changed,
-                diff_ratio=round(diff_ratio, 4),
-                changed_regions=regions,
-                screenshot_ref=frame_ref,
-            )
+                recent_frame = self._last_captured_frame
+                since_last = now - self._last_capture_ts
+            if min_interval > 0.0 and recent_frame is not None and since_last < min_interval and not focus_changed:
+                captured = recent_frame
+            else:
+                t_cap = time.monotonic()
+                raw_img = self._capture_fn()
+                if crop_to_window and win.bounds != (0, 0, 0, 0):
+                    wx1 = max(0, min(raw_img.width - 1, int(win.bounds[0])))
+                    wy1 = max(0, min(raw_img.height - 1, int(win.bounds[1])))
+                    wx2 = max(wx1 + 1, min(raw_img.width, int(win.bounds[2])))
+                    wy2 = max(wy1 + 1, min(raw_img.height, int(win.bounds[3])))
+                    raw_img = raw_img.crop((wx1, wy1, wx2, wy2))
+                masked_img, _ = apply_privacy_masks(
+                    raw_img,
+                    mask_passwords=mask_passwords,
+                    exclude_apps=exclude_apps,
+                    private_app=private_app,
+                )
+                cap_ms = (time.monotonic() - t_cap) * 1000.0
+                with self._lock:
+                    prev_luma = self._last_luma
+                new_luma, diff_ratio, regions = compute_changed_regions(prev_luma, masked_img)
+                changed = (prev_luma is None) or (diff_ratio >= 0.0025)
+                with self._lock:
+                    self._last_capture_ts = now
+                    if changed:
+                        self._last_luma = new_luma
+                        digest = hashlib.sha256(new_luma[:4096]).hexdigest()[:12]
+                        self._last_frame_ref = f"frm_{int(now * 1000)}_{digest}"
+                    frame_ref = self._last_frame_ref
+                    # Major layout shift (>= 15% screen change) invalidates cached UIA element IDs (§5.2)
+                    if diff_ratio >= 0.15:
+                        self._cached_uia = None
+                        layout_invalidated = True
+                captured = CapturedFrame(
+                    image=masked_img,
+                    timestamp=now,
+                    display_id=win.monitor_id,
+                    window_hwnd=win.hwnd,
+                    width=masked_img.width,
+                    height=masked_img.height,
+                    dpi_scale=win.dpi_scale,
+                    capture_ms=round(cap_ms, 2),
+                    changed=changed,
+                    diff_ratio=round(diff_ratio, 4),
+                    changed_regions=regions,
+                    screenshot_ref=frame_ref,
+                )
+                with self._lock:
+                    self._last_captured_frame = captured
 
         uia_snap: UITreeSnapshot | None = None
         if include_uia:

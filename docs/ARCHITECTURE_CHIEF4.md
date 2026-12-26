@@ -89,7 +89,19 @@
   - `verify_packaging_and_rollback()`: Parses `packaging/chief.wxs` (`Version="4.0.0.0"`, `Scope="perUser"`, stable `UpgradeCode`, transactional `MajorUpgrade`), stages a clean portable distribution with SHA-256 `manifest.json`, simulates mid-upgrade file corruption, restores from backup snapshot, and verifies exact SHA-256 hash parity.
   - `evaluate_acceptance_gates()`: Executes all 18 release acceptance gates (`A01`–`A18`) end-to-end with structured pass/fail evidence.
 
-## 11. Ephemeral Data & Secret Flows
+## 11. Skydive Roadmap Extensions (Focus Guard, Dialog Pause, DPAPI Preferences, Cross-App Copy & Diagnostics)
+- `chief/skydive_extensions.py`:
+  - **Win32 DPAPI Local Encryption (`dpapi_encrypt` / `dpapi_decrypt`) & `ApprovedPreferenceStore`:** Encrypts user-approved long-term preferences at rest using Windows Current-User `CryptProtectData`, strictly separated from ephemeral per-task `TaskWorkingMemory` (`authorizes_sensitive_actions = False`), with full user inspect, update, and delete controls.
+  - **Cross-App Browser -> Spreadsheet Copy (`SpreadsheetAdapter`):** Parses A1 cell coordinates (`A1`, `B2`, `AA3`) over workspace `.csv`/`.tsv` sheets and pairs with `extract_web_value`, `write_spreadsheet_cell`, and `read_spreadsheet_cell` in `ToolRegistry` (now 20 typed tools).
+  - **Task Templates & `WorkflowScheduler`:** Built-in parameterized workflow templates and cooperative scheduling honoring `PolicyGate`, mandatory `dry-run` preview (`A17`), and `StopController`.
+  - **Redacted Diagnostics Bundle (`chief doctor --bundle`):** Exports OS/DPI/monitors, readiness checks, completion/recovery/unsafe-block metrics, p50/p95 stage latencies, and secret-scrubbed logs (zero raw screenshots).
+- Additional Skydive Control-Loop Guards:
+  - **Pre-Type Application Focus Check (`chief/input_broker.py`):** Blocks typing (`ErrorCode.STALE_STATE`) if `expected_window`/`expected_app` lost foreground focus.
+  - **Unexpected Modal Dialog Pause (`chief/planner.py`):** Pauses in `waiting_for_user` and summarizes dialog buttons whenever an unexpected modal/permission dialog appears mid-task.
+  - **Natural Mid-Task Hold (`"do not send it yet"`):** Strips pending unexecuted send/submit steps or pauses active execution while preserving completed work.
+  - **Controlled FPS, Window Crop, Screen-Active Indicator & Per-Tool MCP Scopes:** `PerceptionService.max_fps`, `#screen-indicator` (`● Screen Active`) in HUD, checkpoint expiry TTLs (`24h`), history edit/delete/retention controls, and local `MCP_TOOL_SCOPES` enforcement.
+
+## 12. Ephemeral Data & Secret Flows
 - **Secrets:** Read strictly at call time from environment variables or Windows Credential Manager (`CredReadW` in `chief/providers.py`). Never persisted to config, history, or logs; all logs and audit events pass through `redact_secrets()` and `freefall.typed_text`.
 - **Screen & Audio:** Captured frames (`mss`) and microphone PCM buffers (`sounddevice`) stay in RAM by default (saved to disk only when the user explicitly requests a screenshot or studio artwork export). Password-manager windows are blacked out `(0, 0, 0)` prior to encoding.
 - **Cloud Providers:** Disabled completely when `session.local_only = True`; gated by `ShareConsentStore` when `enforce_cloud_consent = True`.

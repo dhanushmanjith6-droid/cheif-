@@ -290,6 +290,69 @@ class HistoryStore:
             return list(self._tasks)
         return [t for t in self._tasks if q in t.title.lower() or q in t.answer.lower()]
 
+    def delete_task(self, task_id: str) -> bool:
+        """Allow the user to delete an individual task record and its JSONL run trace (§3.G)."""
+        tid = str(task_id or "").strip()
+        if not tid:
+            return False
+        before = len(self._tasks)
+        self._tasks = [t for t in self._tasks if t.id != tid]
+        if len(self._tasks) == before:
+            return False
+        self._save()
+        run_fp = self.runs_dir / f"{tid}.jsonl"
+        try:
+            run_fp.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return True
+
+    def update_task_note(self, task_id: str, corrected_answer: str) -> bool:
+        """Allow the user to inspect and correct a saved task summary (§3.G)."""
+        tid = str(task_id or "").strip()
+        for idx, t in enumerate(self._tasks):
+            if t.id == tid:
+                self._tasks[idx].answer = redact_secrets(str(corrected_answer or ""))
+                self._save()
+                return True
+        return False
+
+    def clear(self) -> int:
+        """Delete all saved task history and JSONL traces (§3.G)."""
+        n = len(self._tasks)
+        self._tasks.clear()
+        self._save()
+        if self.runs_dir.is_dir():
+            for fp in self.runs_dir.glob("*.jsonl"):
+                try:
+                    fp.unlink(missing_ok=True)
+                except Exception:
+                    pass
+        return n
+
+    def purge_older_than(self, max_age_days: float) -> int:
+        """Enforce task-history retention window by purging records older than `max_age_days` (§3.E/G)."""
+        cutoff_ts = datetime.now(timezone.utc).timestamp() - max(0.0, float(max_age_days)) * 86400.0
+        kept: list[TaskRecord] = []
+        removed = 0
+        for t in self._tasks:
+            try:
+                created_ts = datetime.fromisoformat(t.created_at).timestamp()
+            except Exception:
+                created_ts = cutoff_ts + 1.0
+            if created_ts < cutoff_ts:
+                removed += 1
+                try:
+                    (self.runs_dir / f"{t.id}.jsonl").unlink(missing_ok=True)
+                except Exception:
+                    pass
+            else:
+                kept.append(t)
+        if removed:
+            self._tasks = kept
+            self._save()
+        return removed
+
     def format_replay_table(self, run_id: str | None = None) -> str:
         if not self.runs_dir.exists():
             return "No recorded runs yet."

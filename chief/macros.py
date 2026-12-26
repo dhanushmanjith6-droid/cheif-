@@ -63,9 +63,10 @@ def _sanitize_params_for_disk(params: dict[str, Any], *, strip_raw_xy_when_seman
 class TaskCheckpointStore:
     """Persists secret-redacted `TaskGraph` execution state for safe crash/interruption resume (A16)."""
 
-    def __init__(self, base_dir: Path | None = None) -> None:
+    def __init__(self, base_dir: Path | None = None, *, max_age_s: float = 86400.0) -> None:
         self.dir = Path(base_dir) if base_dir is not None else (DATA_DIR / "checkpoints")
         self.dir.mkdir(parents=True, exist_ok=True)
+        self.max_age_s = max(5.0, float(max_age_s))
 
     def path_for(self, task_id: str) -> Path:
         safe_id = re.sub(r"[^a-zA-Z0-9_-]", "_", str(task_id or "task"))[:64]
@@ -120,6 +121,9 @@ class TaskCheckpointStore:
         data = self.load_raw(task_id)
         if data is None:
             return None, f"Checkpoint '{task_id}' not found."
+        updated_at = float(data.get("updated_at") or 0.0)
+        if updated_at > 0 and (time.time() - updated_at) > self.max_age_s:
+            return None, f"Checkpoint '{task_id}' expired (> {int(self.max_age_s)}s TTL); start a fresh task (§3.G)."
 
         completed_states = {"verified", "attempted_unverified"}
         nodes: list[TaskNode] = []
