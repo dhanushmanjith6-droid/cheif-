@@ -124,7 +124,7 @@ class TestPhase6OverlayHUD(unittest.TestCase):
             pol = PolicyGate(sm)
             w = WindowInfo(hwnd=1, title="Notepad", class_name="Notepad", process_name="notepad.exe")
             perc = PerceptionService(
-                uia_adapter=UIAAdapter(tree_provider=lambda _h: UITreeSnapshot(window_hwnd=1)),
+                uia_adapter=UIAAdapter(tree_provider=lambda _h: UITreeSnapshot(window_hwnd=1, window_title=w.title)),
                 capture_fn=lambda: Image.new("RGB", (400, 300)),
                 window_fn=lambda: w,
                 ocr_fn=lambda _im: [],

@@ -35,6 +35,7 @@ from freefall import typed_text
 
 from .contracts import ActionRequest, ActionResult, ErrorCode, ResultTruth, TargetRef
 from .input_broker import SPEED_PROFILES, InputBroker
+from .macros import MacroRecorder, TaskCheckpointStore
 from .pc_tools import (
     MemoryStore,
     ReminderStore,
@@ -1866,7 +1867,14 @@ class ChiefEngine:
             workspace_root=workspace_root,
             app_launcher=launch_app_detailed,
         )
-        self.orchestrator = orchestrator or ClosedLoopOrchestrator(self.tools, TaskPlanner(self.tools))
+        base_data = workspace_root.parent if workspace_root is not None else None
+        self.checkpoints = TaskCheckpointStore(base_data / "checkpoints" if base_data else None)
+        self.macros = MacroRecorder(base_data / "macros" if base_data else None)
+        self.orchestrator = orchestrator or ClosedLoopOrchestrator(
+            self.tools,
+            TaskPlanner(self.tools),
+            checkpoint_store=self.checkpoints,
+        )
         self.session_mgr.bus.subscribe("emergency_stop", lambda _t, _d: self.abort_event.set())
         self.session_mgr.bus.subscribe("user_takeover", lambda _t, _d: self.abort_event.set())
         self.last_art_image: Image.Image | None = None

@@ -477,10 +477,19 @@ def run_windows_ocr(
         return []
     finally:
         if tmp_path is not None:
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except Exception:
-                pass
+            for _ in range(5):
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                    break
+                except Exception:
+                    time.sleep(0.05)
+        try:
+            now_wall = time.time()
+            for orphan in Path(tempfile.gettempdir()).glob("chief_ocr_*.bmp"):
+                if orphan == tmp_path or (now_wall - orphan.stat().st_mtime) > 10.0:
+                    orphan.unlink(missing_ok=True)
+        except Exception:
+            pass
 
 
 class PerceptionService:

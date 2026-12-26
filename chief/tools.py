@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from .browser_pw import PlaywrightBrowserAdapter
 from .contracts import (
     ActionRequest,
     ActionResult,
@@ -44,6 +45,7 @@ class ToolContext:
     verifier: PostconditionVerifier
     workspace: TextWorkspaceAdapter
     window_layout: WindowLayoutAdapter
+    browser: PlaywrightBrowserAdapter | None = None
     saved_placements: dict[int, SavedWindowPlacement] = field(default_factory=dict)
     app_launcher: Callable[[str], tuple[bool, str]] | None = None
 
@@ -382,6 +384,56 @@ def _handle_verify_postcondition(req: ActionRequest, ctx: ToolContext) -> Action
     )
 
 
+def _handle_browser_extract_cited(req: ActionRequest, ctx: ToolContext) -> ActionResult:
+    t0 = time.monotonic()
+    pw = ctx.browser or PlaywrightBrowserAdapter(ctx.session_mgr)
+    url = str(req.parameters.get("url") or "").strip()
+    save_as = str(req.parameters.get("save_path") or "").strip()
+    ext = pw.extract_cited_section(url, max_bullets=int(req.parameters.get("max_bullets", 6)))
+    if not ext.ok:
+        st = "denied" if ext.error_code == ErrorCode.BLOCKED_BY_POLICY else "failed"
+        tr = ResultTruth.BLOCKED if ext.error_code == ErrorCode.BLOCKED_BY_POLICY else ResultTruth.FAILED
+        return ActionResult(
+            action_id=req.action_id,
+            status=st,
+            truth=tr,
+            started_at=t0,
+            finished_at=time.monotonic(),
+            error_code=ext.error_code,
+            error_message=ext.error_message,
+        )
+    if save_as:
+        ok_w, resolved, msg_w = ctx.workspace.write_document(save_as, ext.markdown_note)
+        if not ok_w or resolved is None:
+            return ActionResult(
+                action_id=req.action_id,
+                status="denied",
+                truth=ResultTruth.BLOCKED,
+                started_at=t0,
+                finished_at=time.monotonic(),
+                error_code=ErrorCode.BLOCKED_BY_POLICY,
+                error_message=msg_w,
+            )
+        return ActionResult(
+            action_id=req.action_id,
+            status="verified",
+            truth=ResultTruth.VERIFIED,
+            started_at=t0,
+            finished_at=time.monotonic(),
+            target_observed=str(resolved),
+            postcondition_evidence=f"cited_note_saved:{ext.domain}:{resolved.name}",
+        )
+    return ActionResult(
+        action_id=req.action_id,
+        status="verified",
+        truth=ResultTruth.VERIFIED,
+        started_at=t0,
+        finished_at=time.monotonic(),
+        target_observed=ext.title,
+        postcondition_evidence=ext.markdown_note[:500],
+    )
+
+
 # ---------------------------------------------------------------------------
 # ToolRegistry
 # ---------------------------------------------------------------------------
@@ -472,6 +524,7 @@ class ToolRegistry:
             "arrange_window": "move_window",
             "restore_window": "move_window",
             "verify_postcondition": "observe",
+            "browser_extract_cited": "open",
         }
         pol_act = policy_action_map.get(name, name)
         dyn_risk, dyn_scope = classify_action(pol_act, clean_params)
@@ -817,6 +870,18 @@ class ToolRegistry:
                 mutating=False,
             )
         )
+        self.register(
+            ToolSpec(
+                name="browser_extract_cited",
+                description="Extract web page section as untrusted data and write a cited Markdown research summary.",
+                handler=_handle_browser_extract_cited,
+                optional_params=("url", "save_path", "max_bullets"),
+                param_types={"url": str, "save_path": str, "max_bullets": int},
+                risk_level=RiskLevel.LOW,
+                required_scope=PermissionScope.BROWSER_NET,
+                idempotent=True,
+            )
+        )
 
 
 def build_default_tool_registry(
@@ -827,6 +892,7 @@ def build_default_tool_registry(
     broker: InputBroker,
     verifier: PostconditionVerifier,
     workspace_root: Path | None = None,
+    browser: PlaywrightBrowserAdapter | None = None,
     app_launcher: Callable[[str], tuple[bool, str]] | None = None,
 ) -> ToolRegistry:
     ws_dir = workspace_root or (DATA_DIR / "workspace")
@@ -838,6 +904,7 @@ def build_default_tool_registry(
         verifier=verifier,
         workspace=TextWorkspaceAdapter(ws_dir),
         window_layout=WindowLayoutAdapter(),
+        browser=browser or PlaywrightBrowserAdapter(session_mgr),
         app_launcher=app_launcher,
     )
     return ToolRegistry(ctx)

@@ -68,7 +68,15 @@
 - `chief/hud_html.py`, `chief/desktop.py` & `chief/session.py`:
   - Live HUD `#task-timeline`, `#approval-card` (`Approve Once` / `Decline` bound to `approval_id`), cooperative `set_paused()` / `wait_if_paused()` Pause/Resume controls (`/v1/chief/pause_resume`), `/v1/chief/teach`, `/v1/chief/clear_overlay`, Pointer Speed picker, and Local-Only Privacy Lock toggle.
 
-## 8. Ephemeral Data & Secret Flows
+## 8. Phase 7 Playwright Browser Adapter, Task Checkpoints & Semantic Macros
+- `chief/browser_pw.py`:
+  - `PlaywrightBrowserAdapter`: Optional lazy-imported Playwright DOM locator adapter (`role`, `label`, `placeholder`, `text`, `test_id`) with injectable `BrowserPageDriver` protocol (`0` mandatory new runtime packages).
+  - Blocks unsafe schemes (`javascript:`, `data:`, `file:`, `chrome://`, `edge://`), respects `local_only`, blocks DOM password/OTP/card inputs and unapproved purchase/submit buttons, wraps extracted page text in `<untrusted_data source="web_page" authority="none">` (filtering prompt-injection lines), and formats cited Markdown research briefs (`A04`).
+- `chief/macros.py`:
+  - `TaskCheckpointStore` (`A16`): Saves secret-redacted step progress after every step in `ClosedLoopOrchestrator`; `resume_checkpoint()` skips already-completed steps (`0` duplicate runs) and refuses automatic re-execution of interrupted mid-flight non-idempotent steps unless explicitly authorized.
+  - `MacroRecorder` (`A17`): Records semantic parameterized workflows (`{slot}` variables, stripping ephemeral pixel coordinates and secrets) and requires a matching `preview_macro()` (`dry-run`) fingerprint before permitting live `drive` execution.
+
+## 9. Ephemeral Data & Secret Flows
 - **Secrets:** Read strictly at call time from environment variables or Windows Credential Manager (`CredReadW` in `chief/providers.py`). Never persisted to config, history, or logs; all logs and audit events pass through `redact_secrets()` and `freefall.typed_text`.
 - **Screen & Audio:** Captured frames (`mss`) and microphone PCM buffers (`sounddevice`) stay in RAM by default (saved to disk only when the user explicitly requests a screenshot or studio artwork export). Password-manager windows are blacked out `(0, 0, 0)` prior to encoding.
 - **Cloud Providers:** Disabled completely when `session.local_only = True`; gated by `ShareConsentStore` when `enforce_cloud_consent = True`.

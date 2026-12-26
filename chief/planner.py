@@ -569,9 +569,16 @@ class TaskPlanner:
 class ClosedLoopOrchestrator:
     """Executes `TaskGraph` DAGs through the Observe -> Gate -> Act -> Verify -> Recover loop (§08)."""
 
-    def __init__(self, registry: ToolRegistry, planner: TaskPlanner | None = None) -> None:
+    def __init__(
+        self,
+        registry: ToolRegistry,
+        planner: TaskPlanner | None = None,
+        *,
+        checkpoint_store: Any = None,
+    ) -> None:
         self.registry = registry
         self.planner = planner or TaskPlanner(registry)
+        self.checkpoint_store = checkpoint_store
         self._rev_lock = threading.RLock()
         self._active_graph: TaskGraph | None = None
         self._active_task: TaskState | None = None
@@ -638,6 +645,47 @@ class ClosedLoopOrchestrator:
 
     def run_goal(self, goal: str, *, mode: str = "drive", model: str = "fake:demo") -> OrchestrationReport:
         graph = self.planner.build_plan(goal, model=model)
+        return self.run_graph(graph, mode=mode)
+
+    def resume_checkpoint(
+        self,
+        task_id: str,
+        *,
+        mode: str = "drive",
+        allow_non_idempotent_retry: bool = False,
+    ) -> OrchestrationReport:
+        """Resume an interrupted/crashed task from its saved checkpoint without repeating completed steps (A16)."""
+        if self.checkpoint_store is None:
+            return OrchestrationReport(
+                ok=False,
+                task_id=task_id,
+                goal="",
+                status="failed",
+                truth=ResultTruth.FAILED,
+                plan_version=1,
+                steps=[],
+                summary="No TaskCheckpointStore configured.",
+                error_code=ErrorCode.TARGET_NOT_FOUND,
+                error_message="No TaskCheckpointStore configured.",
+            )
+        graph, err = self.checkpoint_store.prepare_resumable_graph(
+            task_id,
+            self,
+            allow_non_idempotent_retry=allow_non_idempotent_retry,
+        )
+        if graph is None:
+            return OrchestrationReport(
+                ok=False,
+                task_id=task_id,
+                goal="",
+                status="blocked" if "non-idempotent" in err else "failed",
+                truth=ResultTruth.BLOCKED if "non-idempotent" in err else ResultTruth.FAILED,
+                plan_version=1,
+                steps=[],
+                summary=err,
+                error_code=ErrorCode.BLOCKED_BY_POLICY if "non-idempotent" in err else ErrorCode.TARGET_NOT_FOUND,
+                error_message=err,
+            )
         return self.run_graph(graph, mode=mode)
 
     def run_graph(
@@ -739,9 +787,13 @@ class ClosedLoopOrchestrator:
                 # 3) Execute step with bounded idempotent recovery
                 with self._rev_lock:
                     node.status = "active"
+                if self.checkpoint_store is not None:
+                    self.checkpoint_store.save(task.task_id, graph, mode=mode, status="acting")
                 self._execute_node_with_recovery(node, task=task, mode=mode)
                 with self._rev_lock:
                     task.steps = graph.to_plan_steps(self.registry)
+                if self.checkpoint_store is not None:
+                    self.checkpoint_store.save(task.task_id, graph, mode=mode, status="in_progress")
                 sm.bus.publish(
                     "step_updated",
                     {
@@ -777,6 +829,8 @@ class ClosedLoopOrchestrator:
                 last_err_code=last_err_code,
                 last_err_msg=last_err_msg,
             )
+            if self.checkpoint_store is not None:
+                self.checkpoint_store.save(task.task_id, graph, mode=mode, status=report.status)
             if existing_task is None:
                 sm.finish_task(task, status=report.status, summary=report.summary)
             return report
