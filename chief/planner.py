@@ -714,8 +714,8 @@ class ClosedLoopOrchestrator:
                     idx += 1
                     continue
 
-                # 1) Immediate cancellation / human takeover check before every step
-                if task.cancel_token.is_cancelled or sm.stop_controller.check_human_takeover():
+                # 1) Cooperative Pause/Resume + immediate cancellation / human takeover check before every step
+                if not sm.wait_if_paused(task.cancel_token) or task.cancel_token.is_cancelled or sm.stop_controller.check_human_takeover():
                     with self._rev_lock:
                         node.status = "cancelled"
                         for rem in graph.nodes[idx + 1 :]:

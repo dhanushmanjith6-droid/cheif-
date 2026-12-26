@@ -1,13 +1,13 @@
 # Chief Public Roadmap (Reconciled Truthful Status — CHIEF 4.0 Track)
 
 Status legend:
-- `[x]` **Shipped & Tested** in automated test suite (`tests/test_chief_v2.py`, `tests/test_phase1_control_plane.py`, `tests/test_phase2_perception_uia.py`, `tests/test_phase3_broker_verifier.py`, `tests/test_phase4_tools_planner.py`, `tests/test_phase5_voice_collaboration.py`)
+- `[x]` **Shipped & Tested** in automated test suite (`tests/test_chief_v2.py`, `tests/test_phase1_control_plane.py`, `tests/test_phase2_perception_uia.py`, `tests/test_phase3_broker_verifier.py`, `tests/test_phase4_tools_planner.py`, `tests/test_phase5_voice_collaboration.py`, `tests/test_phase6_overlay_hud.py`)
 - `[~]` **Partial** (working foundation shipped; full CHIEF 4.0 capability scheduled below)
 - `[ ]` **Planned** (not yet implemented)
 
 ---
 
-## Baseline v3.2 + CHIEF 4.0 Phases 1–5 (Shipped & Verified)
+## Baseline v3.2 + CHIEF 4.0 Phases 1–6 (Shipped & Verified)
 - [x] **Interaction Shell:** Ultron Crimson Holographic HUD (`chief/hud_html.py`, Edge `--app` single-window dedupe), Floating 3D Neural Orb (`ChiefOrbWidget`), System Tray (`pystray`), and Tkinter `--tk` fallback (`test_13`, `test_17`)
 - [x] **Provider Layer:** 10+ model families over persistent keep-alive HTTP/SSE (`Gemini`, `OpenAI`, `Anthropic`, `OpenRouter`, `DeepSeek`, `Ollama`, `LM Studio`, `vLLM`, `OpenAI-compatible`, `ChatGPT Codex`, `fake:demo`) with `CredReadW` / env secret loading (`test_07`, `test_10`, `test_18`)
 - [x] **Voice Pipeline:** Continuous single-stream mic listener, dual offline-first `faster-whisper` (`tiny.en` wake + `small.en` command/dictation), auto-gain, and pipelined Indian Neural + Ultron DSP `ChiefTTS` (`test_06`, `test_12`, `test_18`)
@@ -18,11 +18,11 @@ Status legend:
 - [x] **Phase 3 — Centralized Input Broker, Safe App Adapters & Postcondition Verifier:** Single serialized `InputBroker` (`chief/input_broker.py`) with UIA pattern-first actuation, fresh-target re-resolution right before clicking, configurable cursor speed profiles (`instant`, `fast`, `balanced`, `slow`, `teach`), mid-trajectory `<15 ms` Stop/human-takeover abort + guaranteed `release_all()`, pre-type held-modifier & password focus shield, deterministic `TextWorkspaceAdapter` / `WindowLayoutAdapter` / `SettingsAdapter`, and per-step semantic `PostconditionVerifier` (`chief/verifier.py`, `test_phase3_broker_verifier.py`)
 - [x] **Phase 4 — Typed ToolRegistry, Task-Graph Planner & Observe-Act-Verify-Recover Loop:** Strongly-typed 17-tool `ToolRegistry` with strict parameter schema validation, `PolicyGate` enforcement, and `idempotent` classification (`chief/tools.py`), validated acyclic `TaskGraph` DAG + hybrid deterministic/`FastRouter`/LLM `TaskPlanner` + `ClosedLoopOrchestrator` with 1 safe idempotent retry, structured `fallback_node` recovery, and truthful completion classification (`VERIFIED` vs `ATTEMPTED_UNVERIFIED` vs `PARTIAL` vs `BLOCKED` vs `FAILED` in `chief/planner.py`, `test_phase4_tools_planner.py`)
 - [x] **Phase 5 — Real-Time Voice/Text Collaboration:** Live voice barge-in during TTS/execution with speaker anti-echo token-overlap rejection (`is_speaker_self_echo`, `evaluate_barge_in` in `chief/voice.py`), streaming partial live transcripts (`transcript_partial`) & unified voice/text `TurnRecord` session state (`chief/session.py`), and thread-safe in-flight mid-task plan revision (`append` / `correction` / `replace` / `stop` in `chief/planner.py`) preserving 100% of completed steps (`test_phase5_voice_collaboration.py`)
+- [x] **Phase 6 — HUD Task Timeline, Interactive Approval Cards & Click-Through Desktop Overlay:** Click-through Win32 annotation overlay (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE` + `WDA_EXCLUDEFROMCAPTURE` in `chief/overlay.py`) rendering boxes, target circles, directional arrows, and numbered badges across **Teach Mode** (`A10`), **Do Mode**, and **Confirm Mode**, plus Ultron HUD live Task Timeline, Pause/Resume task gate, Pointer Speed & Local-Only controls, and single-use Approval Cards (`chief/hud_html.py`, `chief/desktop.py`, `test_phase6_overlay_hud.py`)
 
 ---
 
-## CHIEF 4.0 Autonomous Desktop Agent Milestones (Phases 6–9)
-- [ ] **Phase 6 — HUD Task Timeline & Click-Through Desktop Overlay:** Topmost transparent Win32 annotation overlay (UIA bounding boxes, circles, arrows, numbered badges) for **Teach Mode**, **Do Mode**, and **Confirm Mode**, plus interactive HUD Approval Cards
+## CHIEF 4.0 Autonomous Desktop Agent Milestones (Phases 7–9)
 - [ ] **Phase 7 — Playwright Browser Adapter, Checkpoints & Macros:** Optional Playwright DOM locator skill (`role`/`label`/`text` + origin policy), crash-resumable `TaskCheckpoint`, and semantic `MacroRecorder` with mandatory dry-run preview
 - [ ] **Phase 8 — Adversarial Safety Hardening:** End-to-end prompt-injection, stale-target, duplicate-submit, and runaway-loop circuit-breaker test suite across all transports
 - [~] **Phase 9 — Performance Profiling, Installer & Release:** Stage-by-stage p50/p95 latency benchmarks, verified WiX/MSIX clean-VM install/upgrade/rollback, and `A01`–`A18` release acceptance gates

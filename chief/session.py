@@ -277,6 +277,8 @@ class SessionManager:
         self._audit_log: deque[AuditEvent] = deque(maxlen=max(32, int(max_audit_events)))
         self._turns: deque[TurnRecord] = deque(maxlen=60)
         self._live_partial: str = ""
+        self._paused_ev = threading.Event()
+        self._paused_ev.set()  # Set = running (not paused); cleared = paused
 
     @property
     def active_task(self) -> TaskState | None:
@@ -411,7 +413,31 @@ class SessionManager:
         )
         return apr
 
+    @property
+    def is_paused(self) -> bool:
+        return not self._paused_ev.is_set()
+
+    def set_paused(self, paused: bool) -> bool:
+        if paused:
+            self._paused_ev.clear()
+            self.set_state("paused_task", detail="user_paused")
+            self.record_audit("task_paused", status="paused", summary="User paused active task.")
+        else:
+            self._paused_ev.set()
+            self.set_state("acting", detail="user_resumed")
+            self.record_audit("task_resumed", status="resumed", summary="User resumed active task.")
+        return self.is_paused
+
+    def wait_if_paused(self, cancel_token: CancellationToken | None = None, *, poll_s: float = 0.04) -> bool:
+        """Block cooperatively while paused; return False immediately if cancelled or emergency-stopped."""
+        while not self._paused_ev.is_set():
+            if cancel_token is not None and cancel_token.is_cancelled:
+                return False
+            time.sleep(max(0.01, float(poll_s)))
+        return not (cancel_token is not None and cancel_token.is_cancelled)
+
     def emergency_stop(self, reason: str = "emergency_stop") -> dict[str, Any]:
+        self._paused_ev.set()
         with self._lock:
             self._pending_approval = None
             task = self._active_task
@@ -529,6 +555,7 @@ class SessionManager:
         return {
             "session_id": self.session.session_id,
             "state": self.session.state,
+            "paused": self.is_paused,
             "input_mode": self.session.input_mode,
             "live_partial": partial,
             "local_only": self.session.local_only,

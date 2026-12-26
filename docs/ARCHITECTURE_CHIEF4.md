@@ -60,7 +60,15 @@
   - **Unified Voice/Text Turn Ledger (`A06`):** `SessionManager.record_turn()` logs voice and typed turns in one shared session ledger (`input_mode` auto-transitions to `"hybrid"` when both modalities are used).
   - **Live Mid-Task Plan Revision (`A07`):** `classify_mid_task_utterance()` and `revise_task_graph()` mutate an executing `TaskGraph` safely under `ClosedLoopOrchestrator._rev_lock` (`append` adds downstream steps; `correction` and `replace` supersede only unexecuted `queued` steps while preserving 100% of already-completed `verified` / `attempted_unverified` steps and bumping `plan_version`).
 
-## 7. Ephemeral Data & Secret Flows
+## 7. Phase 6 Click-Through Desktop Overlay, HUD Task Timeline & Approval Cards
+- `chief/overlay.py`:
+  - `OverlayShape` & `render_overlay_frame()`: Renders corner-bracket UIA highlight boxes, target circles, directional vector arrows, and secret-scrubbed numbered step badges onto an RGBA canvas.
+  - `apply_win32_click_through()`: Applies `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` and `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` so annotations never block user mouse clicks, never steal focus, and never pollute `mss` screen captures.
+  - `DesktopOverlayManager`: Drives **Teach Mode** (`build_teach_walkthrough()` — `A10` non-mutating visual guidance), **Do Mode** (auto-synced to `pointer_ownership`), and **Confirm Mode** (auto-synced to `approval_required`), clearing immediately on `emergency_stop` / `user_takeover`.
+- `chief/hud_html.py`, `chief/desktop.py` & `chief/session.py`:
+  - Live HUD `#task-timeline`, `#approval-card` (`Approve Once` / `Decline` bound to `approval_id`), cooperative `set_paused()` / `wait_if_paused()` Pause/Resume controls (`/v1/chief/pause_resume`), `/v1/chief/teach`, `/v1/chief/clear_overlay`, Pointer Speed picker, and Local-Only Privacy Lock toggle.
+
+## 8. Ephemeral Data & Secret Flows
 - **Secrets:** Read strictly at call time from environment variables or Windows Credential Manager (`CredReadW` in `chief/providers.py`). Never persisted to config, history, or logs; all logs and audit events pass through `redact_secrets()` and `freefall.typed_text`.
 - **Screen & Audio:** Captured frames (`mss`) and microphone PCM buffers (`sounddevice`) stay in RAM by default (saved to disk only when the user explicitly requests a screenshot or studio artwork export). Password-manager windows are blacked out `(0, 0, 0)` prior to encoding.
 - **Cloud Providers:** Disabled completely when `session.local_only = True`; gated by `ShareConsentStore` when `enforce_cloud_consent = True`.

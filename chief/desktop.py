@@ -43,6 +43,7 @@ from .executor import (
 )
 from .hud_html import HUD_HTML
 from .input_broker import SPEED_PROFILES
+from .overlay import DesktopOverlayManager
 from .pc_tools import get_system_stats, prewarm_app_index
 from .policy import is_trusted_local_origin
 from .providers import PROVIDER_MODELS, prewarm_connections, select_best_model
@@ -338,6 +339,21 @@ class ChiefHUDServer:
                     )
                     app_ref._push_sse(force=True)
                     self._send_json({"ok": apr is not None, "decision": apr.decision if apr else "not_found"})
+                elif path == "/v1/chief/pause_resume":
+                    paused = app_ref.engine.session_mgr.set_paused(bool(body.get("paused", False)))
+                    app_ref._push_sse(force=True)
+                    self._send_json({"ok": True, "paused": paused})
+                elif path == "/v1/chief/clear_overlay":
+                    app_ref.overlay.clear()
+                    app_ref._push_sse(force=True)
+                    self._send_json({"ok": True})
+                elif path == "/v1/chief/teach":
+                    goal = str(body.get("goal") or "").strip()
+                    if not goal:
+                        self._send_json({"ok": False, "error": "empty goal"}, status=400)
+                        return
+                    shapes = app_ref.run_teach_walkthrough(goal)
+                    self._send_json({"ok": True, "steps": len(shapes), "overlay": app_ref.overlay.snapshot()})
                 elif path == "/v1/chief/toggle_mic":
                     app_ref.toggle_core_button()
                     self._send_json({"ok": True, "listening": bool(app_ref.settings.get("listening"))})
@@ -596,6 +612,7 @@ class ChiefDesktopApp:
             logger=self.logger,
             mouse_speed=str(self.settings.get("mouse_speed", "balanced")),
         )
+        self.overlay = DesktopOverlayManager(self.engine.session_mgr)
 
         self.state = "starting"
         self.level = 0.0
@@ -717,6 +734,7 @@ class ChiefDesktopApp:
             "reminders": self.engine.reminders.active()[:6],
             "art_version": art_v,
             "control_plane": self.engine.session_mgr.snapshot_control_plane(),
+            "overlay": self.overlay.snapshot(),
         }
         if include_catalog:
             data["catalog"] = {
@@ -750,6 +768,8 @@ class ChiefDesktopApp:
             if self.settings.get("mouse_speed") != norm_spd:
                 self.settings["mouse_speed"] = norm_spd
                 save_desktop_settings(self.settings, self._settings_path)
+        if "local_only" in patch:
+            self.engine.session_mgr.set_local_only(bool(patch["local_only"]))
         if "speak" in patch:
             self.tts.enabled = bool(self.settings["speak"])
             if not self.tts.enabled:
@@ -789,6 +809,7 @@ class ChiefDesktopApp:
 
     def emergency_stop(self) -> None:
         self.engine.stop()
+        self.overlay.clear()
         self.tts.stop()
         self.ears.conversing = False
         self.busy = False
@@ -796,6 +817,17 @@ class ChiefDesktopApp:
         self.heard_live = ""
         self.append_log("system", "Stopped.")
         self.set_state("idle" if self.ears.is_running else "paused")
+
+    def run_teach_walkthrough(self, goal: str) -> list[Any]:
+        """Plan and display a non-mutating Teach Mode visual walkthrough without moving the mouse pointer (A10)."""
+        model_choice = str(self.settings.get("model", "")) or select_best_model()
+        graph = self.engine.orchestrator.planner.build_plan(goal, model=model_choice)
+        shapes = self.overlay.build_teach_walkthrough(graph, self.engine.perception)
+        step_lines = [f"{i}. {n.description}" for i, n in enumerate(graph.nodes, start=1)]
+        msg = f"[Teach Mode] Highlighted {len(graph.nodes)} step(s) on screen without taking control:\n" + "\n".join(step_lines)
+        self.append_log("chief", msg)
+        self._push_sse(force=True)
+        return shapes
 
     def run_art_action_async(self, action: str) -> None:
         img = self.engine.last_art_image

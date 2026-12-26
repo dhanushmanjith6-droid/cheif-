@@ -168,6 +168,18 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
 .jv-rem-list span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .jv-rem-list time{color:var(--acc);font:600 11px/1.4 "Cascadia Mono",Consolas,monospace;white-space:nowrap}
 
+.jv-timeline{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px;font-size:12.5px}
+.jv-timeline li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:rgba(255,255,255,.025)}
+.jv-badge-st{font:600 10px/1.3 "Cascadia Mono",Consolas,monospace;text-transform:uppercase;padding:2px 6px;border-radius:5px;border:1px solid var(--line);color:var(--acc)}
+.jv-ctrl-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.jv-approval{
+  display:none;flex-direction:column;gap:8px;margin-top:10px;padding:11px 13px;
+  border:1px solid #ffc247;border-radius:11px;background:rgba(38,22,4,.86);
+  box-shadow:0 0 16px rgba(255,194,71,.22);font-size:12.5px;
+}
+.jv-approval.show{display:flex}
+.jv-approval-title{font:600 11px/1.2 "Cascadia Mono",Consolas,monospace;letter-spacing:.18em;color:#ffc247;text-transform:uppercase}
+
 .jv-bar{
   position:relative;display:flex;gap:10px;align-items:center;
   width:min(820px,calc(100% - 32px));margin:6px auto 18px;padding:7px;
@@ -312,6 +324,20 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
         <dt>Battery</dt><dd id="sys-bat">—</dd>
         <dt>Disk C:</dt><dd id="sys-disk">—</dd>
       </dl>
+      <h2 class="jv-sub-h">Task Timeline <span id="plan-ver" style="color:var(--muted);letter-spacing:.12em">IDLE</span></h2>
+      <ul id="task-timeline" class="jv-timeline"><li class="jv-hint" style="border:0;padding:0">No active multi-step plan.</li></ul>
+      <div class="jv-ctrl-row">
+        <button type="button" class="jv-chip" id="btn-pause-task">Pause Task</button>
+        <button type="button" class="jv-chip" id="btn-clear-overlay">Clear Overlay</button>
+      </div>
+      <div id="approval-card" class="jv-approval" role="alertdialog" aria-labelledby="apr-title">
+        <div class="jv-approval-title" id="apr-title">Approval Required</div>
+        <div id="apr-body"></div>
+        <div class="jv-ctrl-row">
+          <button type="button" class="jv-chip" id="btn-apr-yes" style="border-color:#3dffa8;color:#3dffa8">Approve Once</button>
+          <button type="button" class="jv-chip" id="btn-apr-no" style="border-color:#ff6a5e;color:#ff867c">Decline</button>
+        </div>
+      </div>
       <h2 class="jv-sub-h">Top Apps</h2>
       <dl id="sys-apps"><dd class="jv-hint" style="grid-column:1/-1;text-align:left">Sampling processes…</dd></dl>
       <h2 class="jv-sub-h">Reminders</h2>
@@ -349,6 +375,9 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
       <label>Execution Mode
         <select id="set-mode"></select>
       </label>
+      <label>Pointer Speed
+        <select id="set-speed"></select>
+      </label>
       <label>AI Model
         <select id="set-model"></select>
       </label>
@@ -363,6 +392,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
       <label class="jv-check"><input type="checkbox" id="set-direct" /> Direct Commands (no wake word needed)</label>
       <label class="jv-check"><input type="checkbox" id="set-speak" /> Spoken Voice Replies (TTS)</label>
       <label class="jv-check"><input type="checkbox" id="set-widget" /> Floating 3D Neural Orb (Ctrl+Alt+U)</label>
+      <label class="jv-check"><input type="checkbox" id="set-local-only" /> Local-Only Privacy Lock (block cloud egress)</label>
       <label>Pause before answering <output id="out-pause">0.7 s</output>
         <input type="range" id="set-pause" min="0.4" max="2.0" step="0.1" value="0.7" />
       </label>
@@ -725,9 +755,51 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
     if (!settingsPopulated && st.catalog) {
       settingsPopulated = true;
       populateSelect('set-mode', st.catalog.modes || ['drive', 'dry-run', 'guide'], cfg.mode);
+      populateSelect('set-speed', st.catalog.speeds || ['instant', 'fast', 'balanced', 'slow', 'teach'], cfg.mouse_speed || 'balanced');
       populateSelect('set-model', st.catalog.models || [], cfg.model);
       populateSelect('set-voice', st.catalog.voices || [], cfg.voice);
       populateSelect('set-mic', [['', 'Auto (Physical Mic)'], ...(st.catalog.mics || []).map((m) => [m, m])], cfg.mic || '');
+    }
+    const cp = st.control_plane || {};
+    document.getElementById('set-local-only').checked = Boolean(cp.local_only);
+    const tlEl = document.getElementById('task-timeline');
+    const pvEl = document.getElementById('plan-ver');
+    const pauseBtn = document.getElementById('btn-pause-task');
+    pauseBtn.textContent = cp.paused ? 'Resume Task' : 'Pause Task';
+    pauseBtn.dataset.paused = cp.paused ? '1' : '0';
+    if (cp.active_task && Array.isArray(cp.active_task.steps) && cp.active_task.steps.length) {
+      pvEl.textContent = 'v' + (cp.active_task.plan_version || 1);
+      tlEl.innerHTML = '';
+      for (const s of cp.active_task.steps) {
+        const li = document.createElement('li');
+        const sp = document.createElement('span'); sp.textContent = s.description || s.step_id;
+        const bg = document.createElement('span'); bg.className = 'jv-badge-st'; bg.textContent = s.status || 'queued';
+        li.appendChild(sp); li.appendChild(bg);
+        tlEl.appendChild(li);
+      }
+    } else if (st.overlay && st.overlay.count > 0) {
+      pvEl.textContent = String(st.overlay.mode || 'TEACH').toUpperCase();
+      tlEl.innerHTML = '';
+      for (const sh of (st.overlay.shapes || []).filter((x) => x.label)) {
+        const li = document.createElement('li');
+        const sp = document.createElement('span'); sp.textContent = sh.label;
+        const bg = document.createElement('span'); bg.className = 'jv-badge-st'; bg.textContent = sh.kind;
+        li.appendChild(sp); li.appendChild(bg);
+        tlEl.appendChild(li);
+      }
+    } else {
+      pvEl.textContent = 'IDLE';
+      tlEl.innerHTML = '<li class="jv-hint" style="border:0;padding:0">No active multi-step plan.</li>';
+    }
+    const aprCard = document.getElementById('approval-card');
+    if (cp.pending_approval) {
+      aprCard.classList.add('show');
+      aprCard.dataset.aprId = cp.pending_approval.approval_id || '';
+      document.getElementById('apr-title').textContent = `Approval Required · ${String(cp.pending_approval.risk_level || 'high').toUpperCase()}`;
+      document.getElementById('apr-body').textContent = `${cp.pending_approval.operation} → ${cp.pending_approval.destination || cp.pending_approval.target_app} (${cp.pending_approval.expires_in_s}s left)`;
+    } else {
+      aprCard.classList.remove('show');
+      aprCard.dataset.aprId = '';
     }
     document.getElementById('set-listening').checked = Boolean(cfg.listening);
     document.getElementById('set-handsfree').checked = Boolean(cfg.hands_free);
@@ -807,6 +879,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
     document.getElementById(id).onchange = (e) => postJson('/v1/chief/settings', { [key]: parse(e.target[prop]) });
   };
   bindSetting('set-mode', 'mode');
+  bindSetting('set-speed', 'mouse_speed');
   bindSetting('set-model', 'model');
   bindSetting('set-voice', 'voice');
   bindSetting('set-mic', 'mic');
@@ -815,6 +888,21 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
   bindSetting('set-direct', 'direct_commands', 'checked', Boolean);
   bindSetting('set-speak', 'speak', 'checked', Boolean);
   bindSetting('set-widget', 'widget', 'checked', Boolean);
+  bindSetting('set-local-only', 'local_only', 'checked', Boolean);
+
+  document.getElementById('btn-pause-task').onclick = (e) => {
+    const currentlyPaused = e.currentTarget.dataset.paused === '1';
+    postJson('/v1/chief/pause_resume', { paused: !currentlyPaused });
+  };
+  document.getElementById('btn-clear-overlay').onclick = () => postJson('/v1/chief/clear_overlay', {});
+  document.getElementById('btn-apr-yes').onclick = () => {
+    const id = document.getElementById('approval-card').dataset.aprId || '';
+    postJson('/v1/chief/approve', { approved: true, approval_id: id });
+  };
+  document.getElementById('btn-apr-no').onclick = () => {
+    const id = document.getElementById('approval-card').dataset.aprId || '';
+    postJson('/v1/chief/approve', { approved: false, approval_id: id });
+  };
   document.getElementById('set-pause').oninput = (e) => {
     document.getElementById('out-pause').textContent = Number(e.target.value).toFixed(1) + ' s';
   };
