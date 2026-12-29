@@ -23,6 +23,7 @@ import ctypes
 import difflib
 import io
 import json
+import math
 import os
 import queue
 import re
@@ -1771,3 +1772,90 @@ class WakeListener:
         self._emit_state("paused")
         if self.on_status:
             self.on_status("Voice wake OFF")
+
+
+# ---------------------------------------------------------------------------
+# CHIEF 5.0 Phase 5 — Multilingual Detection, Noise Gate & Voice Latency Tracker
+# ---------------------------------------------------------------------------
+MULTILINGUAL_VALIDATION_SAMPLES: tuple[dict[str, str], ...] = (
+    {"lang": "en", "text": "Hey Chief, open Notepad and write meeting summary"},
+    {"lang": "en", "text": "Stop and cancel the pending email"},
+    {"lang": "hi", "text": "नमस्ते चीफ, यूट्यूब खोलो"},
+    {"lang": "hi", "text": "ruko aur volume kam karo"},
+    {"lang": "te", "text": "హే చీఫ్, తెలుగు పాట ప్లే చేయి"},
+    {"lang": "te", "text": "aagu volume penchu"},
+)
+
+_HI_LATIN_MARKERS = frozenset({"ruko", "bas", "kholo", "band", "karo", "kam", "jyada", "namaste", "gaana", "chalao"})
+_TE_LATIN_MARKERS = frozenset({"aagu", "teruvu", "paata", "cheyi", "penchu", "tagginchu", "namaskaram", "telugu"})
+
+
+def detect_spoken_language(text: str) -> str:
+    """Detect English (`en`), Hindi (`hi`), or Telugu (`te`) via Unicode script ranges + command lexicons."""
+    s = str(text or "").strip()
+    if not s:
+        return "en"
+    if any("\u0c00" <= ch <= "\u0c7f" for ch in s):
+        return "te"
+    if any("\u0900" <= ch <= "\u097f" for ch in s):
+        return "hi"
+    toks = set(re.findall(r"[a-z]+", s.lower()))
+    if toks & _TE_LATIN_MARKERS:
+        return "te"
+    if toks & _HI_LATIN_MARKERS:
+        return "hi"
+    return "en"
+
+
+def adaptive_noise_gate(pcm_f32: Any, *, noise_floor: float = 0.015, attenuation: float = 0.15) -> Any:
+    """Soft spectral-energy noise suppression gate preserving natural speech transients."""
+    import numpy as np
+
+    arr = np.asarray(pcm_f32, dtype=np.float32)
+    if arr.size == 0:
+        return arr
+    floor = max(0.001, float(noise_floor))
+    gain = np.where(np.abs(arr) >= floor, 1.0, float(attenuation)).astype(np.float32)
+    return arr * gain
+
+
+class VoiceLatencyTracker:
+    """Tracks STT, TTFA (time-to-first-audio), and barge-in interruption p50/p95 latencies."""
+
+    def __init__(self, maxlen: int = 200) -> None:
+        self._lock = threading.Lock()
+        self._stt_ms: deque[float] = deque(maxlen=maxlen)
+        self._ttfa_ms: deque[float] = deque(maxlen=maxlen)
+        self._barge_in_ms: deque[float] = deque(maxlen=maxlen)
+
+    def record_stt(self, ms: float) -> None:
+        with self._lock:
+            self._stt_ms.append(max(0.0, float(ms)))
+
+    def record_ttfa(self, ms: float) -> None:
+        with self._lock:
+            self._ttfa_ms.append(max(0.0, float(ms)))
+
+    def record_barge_in(self, ms: float) -> None:
+        with self._lock:
+            self._barge_in_ms.append(max(0.0, float(ms)))
+
+    @staticmethod
+    def _stats(vals: list[float]) -> dict[str, float]:
+        if not vals:
+            return {"count": 0, "p50_ms": 0.0, "p95_ms": 0.0}
+        ordered = sorted(vals)
+        n = len(ordered)
+        return {
+            "count": n,
+            "p50_ms": round(ordered[min(n - 1, max(0, int(math.ceil(0.50 * n)) - 1))], 2),
+            "p95_ms": round(ordered[min(n - 1, max(0, int(math.ceil(0.95 * n)) - 1))], 2),
+        }
+
+    def summary(self) -> dict[str, dict[str, float]]:
+        with self._lock:
+            return {
+                "stt": self._stats(list(self._stt_ms)),
+                "ttfa": self._stats(list(self._ttfa_ms)),
+                "barge_in": self._stats(list(self._barge_in_ms)),
+            }

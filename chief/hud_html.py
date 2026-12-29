@@ -20,18 +20,20 @@ HUD_HTML = r"""<!doctype html>
 <title>Chief</title>
 <style>
 :root{
-  --acc:#ff2a1f;
-  --bg:#070203;
-  --panel:rgba(22,6,7,.74);
-  --line:color-mix(in srgb,var(--acc) 28%,transparent);
-  --text:#ffe8e4;
-  --muted:#c49a95;
+  --acc:#22d3ee;
+  --acc2:#a855f7;
+  --bg:#060711;
+  --panel:linear-gradient(145deg,rgba(25,24,38,.78),rgba(44,38,74,.68));
+  --line:rgba(196,181,253,.24);
+  --text:#f1f5f9;
+  --muted:#a1a1b5;
+  /* Legacy Ultron Red theme swatch retained as optional accent (#ff2a1f) */
 }
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000;color:var(--text)}
 .jv{
   position:fixed;inset:0;display:flex;flex-direction:column;overflow:hidden;color:var(--text);
-  background:radial-gradient(ellipse at 50% 45%,color-mix(in srgb,var(--acc) 15%,#160405) 0%,var(--bg) 56%,#000 100%);
+  background:radial-gradient(ellipse at 25% 18%,color-mix(in srgb,var(--acc) 18%,#091229) 0%,transparent 48%),radial-gradient(ellipse at 82% 82%,color-mix(in srgb,var(--acc2) 18%,#0d0c24) 0%,var(--bg) 60%,#03060d 100%);
   font:15px/1.5 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;
   -webkit-font-smoothing:antialiased;
 }
@@ -262,9 +264,11 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
         <span id="clk-time">--:--</span>
         <small id="clk-date">---</small>
       </div>
+      <button class="jv-icon" id="btn-glass-menu" title="Compact Glass Menu" onclick="fetch('/v1/chief/open_menu',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})">◈</button>
       <button class="jv-icon danger" id="btn-stop-top" title="Emergency Stop (2×Esc)">■</button>
       <button class="jv-icon" id="btn-actions" title="Activity log">☰</button>
-      <button class="jv-icon" id="btn-settings" title="Settings">⚙</button>
+      <button class="jv-icon" id="btn-glass-settings" title="DeepSeek &amp; Glass Settings" onclick="fetch('/v1/chief/open_settings',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})">⚙</button>
+      <button class="jv-icon" id="btn-settings" title="Quick Drawer" style="display:none">⚙</button>
     </div>
   </header>
 

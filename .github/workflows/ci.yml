@@ -41,3 +41,6 @@ jobs:
           python chief.py doctor --provider fake:demo
           python chief.py run --dry-run --provider fake:demo --text "open notepad and write hello and open youtube and play a song"
           python chief.py replay
+          python chief.py bench --osworld
+          python chief.py bench --e2e
+          python chief.py demo

@@ -407,3 +407,161 @@ class PlaywrightBrowserAdapter:
             markdown_note=md,
             injection_Warnings=inj_hits,
         )
+
+    # -----------------------------------------------------------------------
+    # CHIEF 5.0 Phase 8 — Multi-Tab, Auth/MFA Handoff, Downloads/Uploads, Tables & Pagination
+    # -----------------------------------------------------------------------
+    def _ensure_tabs(self) -> dict[str, dict[str, Any]]:
+        if not hasattr(self, "_tabs"):
+            self._tabs = {"tab_1": {"tab_id": "tab_1", "url": "", "title": "New Tab", "history": []}}
+            self._active_tab_id = "tab_1"
+            self._tab_seq = 1
+        return self._tabs
+
+    def open_tab(self, url: str = "") -> dict[str, Any]:
+        tabs = self._ensure_tabs()
+        if url:
+            ok_u, err_u = is_allowed_browser_url(url, local_only=self.session_mgr.session.local_only, allowed_domains=self.allowed_domains)
+            if not ok_u:
+                return {"ok": False, "error": err_u}
+        self._tab_seq += 1
+        tid = f"tab_{self._tab_seq}"
+        tabs[tid] = {"tab_id": tid, "url": url, "title": url or "New Tab", "history": [url] if url else []}
+        self._active_tab_id = tid
+        return {"ok": True, "tab": dict(tabs[tid])}
+
+    def switch_tab(self, tab_id: str) -> dict[str, Any]:
+        tabs = self._ensure_tabs()
+        if tab_id not in tabs:
+            return {"ok": False, "error": f"Tab '{tab_id}' not found."}
+        self._active_tab_id = tab_id
+        return {"ok": True, "active_tab": dict(tabs[tab_id])}
+
+    def close_tab(self, tab_id: str) -> dict[str, Any]:
+        tabs = self._ensure_tabs()
+        if tab_id not in tabs:
+            return {"ok": False, "error": f"Tab '{tab_id}' not found."}
+        tabs.pop(tab_id, None)
+        if not tabs:
+            tabs["tab_1"] = {"tab_id": "tab_1", "url": "", "title": "New Tab", "history": []}
+            self._active_tab_id = "tab_1"
+        elif self._active_tab_id == tab_id:
+            self._active_tab_id = next(iter(tabs.keys()))
+        return {"ok": True, "active_tab_id": self._active_tab_id}
+
+    def list_tabs(self) -> list[dict[str, Any]]:
+        tabs = self._ensure_tabs()
+        return [{**t, "active": (tid == self._active_tab_id)} for tid, t in tabs.items()]
+
+
+_AUTH_MFA_RE = re.compile(
+    r"\b(?:sign\s*in|log\s*in|enter\s+your\s+password|two[\-\s]*factor|2fa|multi[\-\s]*factor|mfa|"
+    r"one[\-\s]*time\s+(?:code|password|passcode)|verification\s+code|otp|authenticator\s+app|captcha|"
+    r"verify\s+you\s+are\s+human)\b",
+    re.IGNORECASE,
+)
+_EXEC_DOWNLOAD_EXTS = frozenset({".exe", ".msi", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".scr", ".com"})
+
+
+def detect_auth_or_mfa_wall(page_text: str, url: str = "") -> tuple[bool, str]:
+    """Detect login/MFA/OTP/CAPTCHA gates so CHIEF pauses cleanly for user handoff (never captures creds)."""
+    combined = f"{url}\n{page_text or ''}"
+    m = _AUTH_MFA_RE.search(combined)
+    if m:
+        return True, f"Paused for user authentication/verification ({m.group(0)}). Please complete it in the browser."
+    return False, ""
+
+
+def save_download_safely(filename: str, content_bytes: bytes, workspace_root: Any) -> dict[str, Any]:
+    """Save a browser download inside approved workspace, rejecting executable auto-launch risk."""
+    import hashlib
+    from pathlib import Path
+    from .policy import validate_file_path
+
+    root = Path(workspace_root).resolve(strict=False)
+    clean_name = Path(str(filename or "download.bin")).name
+    ext = Path(clean_name).suffix.lower()
+    if ext in _EXEC_DOWNLOAD_EXTS:
+        return {"ok": False, "error": f"Blocked executable download extension '{ext}' pending manual user review."}
+    dest = root / clean_name
+    ok, resolved, err = validate_file_path(dest, write=True, allowed_roots=(root,))
+    if not ok or resolved is None:
+        return {"ok": False, "error": err}
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    resolved.write_bytes(content_bytes)
+    sha = hashlib.sha256(content_bytes).hexdigest()
+    return {"ok": True, "path": str(resolved), "bytes": len(content_bytes), "sha256": sha}
+
+
+def prepare_file_upload(file_path: Any, allowed_roots: tuple[Any, ...]) -> dict[str, Any]:
+    """Validate an upload source file stays inside approved roots and is never a secret/credential file."""
+    from pathlib import Path
+    from .policy import validate_file_path
+
+    p = Path(file_path)
+    ok, resolved, err = validate_file_path(p, write=False, allowed_roots=allowed_roots)
+    if not ok or resolved is None:
+        return {"ok": False, "error": err}
+    if not resolved.is_file():
+        return {"ok": False, "error": f"Upload file not found: {resolved.name}"}
+    return {"ok": True, "path": str(resolved), "size": resolved.stat().st_size}
+
+
+def extract_html_tables(html_text: str) -> list[list[list[str]]]:
+    """Extract clean structured tables from HTML without external dependencies (Phase 8 & 10)."""
+    from html.parser import HTMLParser
+
+    class _TableParser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.tables: list[list[list[str]]] = []
+            self._cur_tbl: list[list[str]] | None = None
+            self._cur_row: list[str] | None = None
+            self._cur_cell: list[str] | None = None
+
+        def handle_starttag(self, tag: str, _attrs) -> None:
+            t = tag.lower()
+            if t == "table":
+                self._cur_tbl = []
+            elif t == "tr" and self._cur_tbl is not None:
+                self._cur_row = []
+            elif t in ("td", "th") and self._cur_row is not None:
+                self._cur_cell = []
+
+        def handle_data(self, data: str) -> None:
+            if self._cur_cell is not None:
+                self._cur_cell.append(data)
+
+        def handle_endtag(self, tag: str) -> None:
+            t = tag.lower()
+            if t in ("td", "th") and self._cur_cell is not None and self._cur_row is not None:
+                self._cur_row.append(" ".join("".join(self._cur_cell).split()))
+                self._cur_cell = None
+            elif t == "tr" and self._cur_row is not None and self._cur_tbl is not None:
+                if any(c for c in self._cur_row):
+                    self._cur_tbl.append(self._cur_row)
+                self._cur_row = None
+            elif t == "table" and self._cur_tbl is not None:
+                if self._cur_tbl:
+                    self.tables.append(self._cur_tbl)
+                self._cur_tbl = None
+
+    tp = _TableParser()
+    tp.feed(str(html_text or ""))
+    return tp.tables
+
+
+def paginate_and_collect(fetch_page_fn, *, max_pages: int = 5) -> list[str]:
+    """Fetch paginated items with automatic deduplication and bounded page cap."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for page_num in range(1, max(1, int(max_pages)) + 1):
+        items, has_more = fetch_page_fn(page_num)
+        for it in items or ():
+            s = str(it).strip()
+            if s and s not in seen:
+                seen.add(s)
+                out.append(s)
+        if not has_more:
+            break
+    return out

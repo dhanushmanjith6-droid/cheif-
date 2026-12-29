@@ -105,3 +105,10 @@
 - **Secrets:** Read strictly at call time from environment variables or Windows Credential Manager (`CredReadW` in `chief/providers.py`). Never persisted to config, history, or logs; all logs and audit events pass through `redact_secrets()` and `freefall.typed_text`.
 - **Screen & Audio:** Captured frames (`mss`) and microphone PCM buffers (`sounddevice`) stay in RAM by default (saved to disk only when the user explicitly requests a screenshot or studio artwork export). Password-manager windows are blacked out `(0, 0, 0)` prior to encoding.
 - **Cloud Providers:** Disabled completely when `session.local_only = True`; gated by `ShareConsentStore` when `enforce_cloud_consent = True`.
+
+## 13. CHIEF 5.0 Layer Extensions (`CHIEF_GENERATION = "5.0"`)
+- **Glass Shell & AI Pointer:** `chief/glass_orb.py`, `chief/glass_icons.py`, `chief/glass_menu_html.py`, `chief/ai_pointer.py` (`Win32PointerOverlayWindow`).
+- **Secure Provider & Vault Layer:** `chief/secret_vault.py` (WinCred + DPAPI), DeepSeek-default `chief/providers.py` (`/models` discovery, `MODEL_CAPABILITIES`), vision-gated `chief/vision.py`.
+- **Adapters & Intelligence:** `chief/adapters/windows_apps.py`, `chief/adapters/documents.py` (pure-Python OOXML + atomic version history + `LocalSemanticIndex`), `chief/adapters/coding.py`, `chief/adapters/research.py`, `chief/memory_engine.py`, `chief/connectors.py`, `chief/scheduler_v5.py`, `chief/agents/supervisor.py`.
+- **Hardening & Evaluation:** `chief/security_v5.py` (`TamperEvidentAuditLog`, `LEAST_PRIVILEGE_PROFILES`, `NetworkAllowlistPolicy`, signed updates), `chief/evaluation/benchmarks.py` (`B01`–`B08`, E2E, soak, proof-point demo), `chief/evaluation/release_readiness.py` (CycloneDX 1.5 SBOM + install/upgrade/rollback/uninstall drill).
+- **See also:** [CHIEF 5.0 Checklist](architecture/CHIEF5_IMPLEMENTATION_CHECKLIST.md), [Threat Model](security/THREAT_MODEL.md), [Compatibility Matrix](benchmarks/COMPATIBILITY_MATRIX.md), [Upgrade Guide](user-guides/CHIEF5_UPGRADE_GUIDE.md).

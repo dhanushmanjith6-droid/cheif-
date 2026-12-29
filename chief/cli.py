@@ -131,6 +131,27 @@ def cmd_replay(args: argparse.Namespace) -> int:
 
 
 def cmd_bench(args: argparse.Namespace) -> int:
+    if getattr(args, "osworld", False):
+        from .evaluation.benchmarks import run_osworld_benchmarks
+
+        res = run_osworld_benchmarks()
+        for r in res:
+            print(f"[{'PASS' if r.passed else 'FAIL'}] {r.bench_id} {r.title} ({r.elapsed_ms:.1f} ms) — {r.evidence}")
+        passed = sum(1 for r in res if r.passed)
+        print(f"OSWorld Benchmark Summary: {passed}/{len(res)} PASS")
+        return 0 if passed == len(res) else 1
+    if getattr(args, "e2e", False):
+        from .evaluation.benchmarks import run_e2e_latency_benchmark
+
+        rep = run_e2e_latency_benchmark(iterations=max(5, int(args.frames)))
+        print(json.dumps(rep, indent=2))
+        return 0 if rep["ok"] else 1
+    if getattr(args, "soak", False):
+        from .evaluation.benchmarks import run_soak_and_recovery_drill
+
+        rep = run_soak_and_recovery_drill(cycles=max(5, int(args.frames)))
+        print(json.dumps(rep, indent=2))
+        return 0 if rep["ok"] else 1
     if getattr(args, "profile", False):
         from .profiler import format_benchmark_table, run_latency_benchmark
 
@@ -154,6 +175,14 @@ def cmd_bench(args: argparse.Namespace) -> int:
     print(f"Avg 256x160 diff:    {sum(diff_ms)/n:.2f} ms")
     print(f"Best model pick:     {select_best_model()}")
     return 0
+
+
+def cmd_demo(_args: argparse.Namespace) -> int:
+    from .evaluation.benchmarks import run_proof_point_demo
+
+    rep = run_proof_point_demo()
+    print(json.dumps(rep, indent=2))
+    return 0 if rep.get("ok") else 1
 
 
 def cmd_models(_args: argparse.Namespace) -> int:
@@ -236,9 +265,14 @@ def build_parser() -> argparse.ArgumentParser:
     prep = sub.add_parser("replay", help="Print 6-clock timing table for the latest run")
     prep.add_argument("run_id", nargs="?", default=None)
 
-    pb = sub.add_parser("bench", help="Benchmark capture, frame-diff, and CHIEF 4.0 control-plane stage p50/p95 latencies")
+    pb = sub.add_parser("bench", help="Benchmark capture, stage p50/p95 latencies, OSWorld tasks, E2E & soak drills")
     pb.add_argument("--frames", type=int, default=10)
     pb.add_argument("--profile", action="store_true", help="Run stage-by-stage p50/p95 latency profiler")
+    pb.add_argument("--osworld", action="store_true", help="Run 8-task OSWorld-style benchmark suite")
+    pb.add_argument("--e2e", action="store_true", help="Run E2E latency & CPU-load emergency stop benchmark")
+    pb.add_argument("--soak", action="store_true", help="Run repeated soak & crash-recovery drill")
+
+    sub.add_parser("demo", help="Run safe repeatable proof-point demo")
 
     sub.add_parser("models", help="List supported providers, deciders, and Indian neural voices")
 
@@ -267,7 +301,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     raw_args = list(sys.argv[1:] if argv is None else argv)
     known_cmds = {
-        "gui", "voice", "run", "doctor", "replay", "bench",
+        "gui", "voice", "run", "doctor", "replay", "bench", "demo",
         "models", "serve", "client", "mcp", "autostart", "-h", "--help",
     }
     if raw_args and raw_args[0] not in known_cmds and not raw_args[0].startswith("-"):
@@ -289,6 +323,7 @@ def main(argv: list[str] | None = None) -> int:
         "doctor": cmd_doctor,
         "replay": cmd_replay,
         "bench": cmd_bench,
+        "demo": cmd_demo,
         "models": cmd_models,
         "serve": cmd_serve,
         "client": cmd_client,

@@ -5,7 +5,7 @@
   irm https://raw.githubusercontent.com/dhanushmanjith6-droid/cheif-/main/packaging/install.ps1 | iex
 #>
 param(
-    [string]$Version = "0.3.0",
+    [string]$Version = "4.0.0",
     [string]$Repo = "dhanushmanjith6-droid/cheif-",
     [string]$InstallDir = "$env:LOCALAPPDATA\Programs\Chief"
 )
@@ -45,7 +45,7 @@ try {
     }
 
     Write-Host "Chief v$Version installed to $InstallDir."
-    Write-Host "Run 'ChiefShell.exe' or 'chief doctor' to verify readiness."
+    Write-Host "Run 'start_chief.vbs', 'chief.bat', or 'chief doctor' to verify readiness."
 } finally {
     Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue
 }

@@ -121,6 +121,7 @@ class CapturedFrame:
     diff_ratio: float
     changed_regions: list[tuple[int, int, int, int]]
     screenshot_ref: str
+    masked_regions: list[tuple[int, int, int, int]] = field(default_factory=list)
 
 
 @dataclass
@@ -357,33 +358,29 @@ def compute_changed_regions(
     tiles_y: int = 5,
     luma_thresh: int = 10,
 ) -> tuple[bytes, float, list[tuple[int, int, int, int]]]:
-    """Compute luma diff ratio and screen-space bounding boxes of changed tiles (§05.1)."""
+    """Vectorized NumPy luma diff ratio and screen-space bounding boxes of changed tiles (§05.1)."""
     cur = img.convert("L").resize((grid_w, grid_h), Image.Resampling.BILINEAR).tobytes()
     w, h = img.size
     if prev_luma is None or len(prev_luma) != len(cur):
         return cur, 1.0, [(0, 0, w, h)]
 
+    import numpy as np
+
+    a = np.frombuffer(cur, dtype=np.uint8).astype(np.int16).reshape((grid_h, grid_w))
+    b = np.frombuffer(prev_luma, dtype=np.uint8).astype(np.int16).reshape((grid_h, grid_w))
+    mask = np.abs(a - b) >= int(luma_thresh)
+    ratio = float(mask.mean())
+    if ratio == 0.0:
+        return cur, 0.0, []
+
     tw = grid_w // tiles_x
     th = grid_h // tiles_y
-    total_diffs = 0
-    tile_hits = [[0 for _ in range(tiles_x)] for _ in range(tiles_y)]
-
-    for gy in range(grid_h):
-        row_off = gy * grid_w
-        ty = min(tiles_y - 1, gy // th)
-        for gx in range(grid_w):
-            idx = row_off + gx
-            if abs(cur[idx] - prev_luma[idx]) >= luma_thresh:
-                total_diffs += 1
-                tx = min(tiles_x - 1, gx // tw)
-                tile_hits[ty][tx] += 1
-
-    ratio = total_diffs / max(1, len(cur))
-    cell_area = max(1, tw * th)
+    trimmed = mask[: tiles_y * th, : tiles_x * tw]
+    tile_ratios = trimmed.reshape((tiles_y, th, tiles_x, tw)).mean(axis=(1, 3))
     regions: list[tuple[int, int, int, int]] = []
     for ty in range(tiles_y):
         for tx in range(tiles_x):
-            if (tile_hits[ty][tx] / cell_area) >= 0.015:
+            if float(tile_ratios[ty, tx]) >= 0.015:
                 rx1 = int(round(tx * w / tiles_x))
                 ry1 = int(round(ty * h / tiles_y))
                 rx2 = int(round((tx + 1) * w / tiles_x))
@@ -522,12 +519,21 @@ class PerceptionService:
         self._cached_uia: UITreeSnapshot | None = None
         self._last_capture_ts: float = 0.0
         self._last_captured_frame: CapturedFrame | None = None
+        self.live_stream: Any = None
+
+    def attach_live_stream(self, **kwargs: Any) -> Any:
+        from .live_vision import ContinuousDesktopVideoStream
+
+        self.live_stream = ContinuousDesktopVideoStream(self, **kwargs)
+        return self.live_stream
 
     @property
     def screen_sharing_active(self) -> bool:
-        """Return True when screen observation is unpaused and captured recently (§3.A screen-sharing indicator)."""
+        """Return True when screen observation is unpaused and streaming or captured recently (§3.A)."""
         if self._paused:
             return False
+        if self.live_stream is not None and getattr(self.live_stream, "is_running", False):
+            return True
         with self._lock:
             ts = self._last_capture_ts
         return ts > 0.0 and (time.monotonic() - ts) <= 6.0
@@ -556,6 +562,7 @@ class PerceptionService:
         exclude_apps: tuple[str, ...] = (),
         private_app: str = "",
         crop_to_window: bool = False,
+        custom_mask_regions: tuple[tuple[int, int, int, int], ...] = (),
     ) -> PerceptionBundle:
         now = time.monotonic()
         win = self._window_fn()
@@ -588,6 +595,18 @@ class PerceptionService:
             or win.class_name in ("Progman", "WorkerW", "Shell_TrayWnd")
         )
 
+        # Fetch UIA snapshot ahead of pixel masking so password/secret controls can be masked on-frame
+        uia_snap: UITreeSnapshot | None = None
+        if include_uia:
+            with self._lock:
+                cached = self._cached_uia
+            if cached is not None and (now - cached.observed_at) <= self.uia_cache_ttl_s and cached.window_hwnd == win.hwnd:
+                uia_snap = cached
+            else:
+                uia_snap = self.uia.snapshot_window(None if win.is_chief_window else (win.hwnd or None), app_id=win.process_name)
+                with self._lock:
+                    self._cached_uia = uia_snap
+
         captured: CapturedFrame | None = None
         layout_invalidated = focus_changed
         if include_screenshot:
@@ -600,18 +619,30 @@ class PerceptionService:
             else:
                 t_cap = time.monotonic()
                 raw_img = self._capture_fn()
+                crop_offset = (0, 0)
                 if crop_to_window and win.bounds != (0, 0, 0, 0):
                     wx1 = max(0, min(raw_img.width - 1, int(win.bounds[0])))
                     wy1 = max(0, min(raw_img.height - 1, int(win.bounds[1])))
                     wx2 = max(wx1 + 1, min(raw_img.width, int(win.bounds[2])))
                     wy2 = max(wy1 + 1, min(raw_img.height, int(win.bounds[3])))
                     raw_img = raw_img.crop((wx1, wy1, wx2, wy2))
+                    crop_offset = (wx1, wy1)
                 masked_img, _ = apply_privacy_masks(
                     raw_img,
                     mask_passwords=mask_passwords,
                     exclude_apps=exclude_apps,
                     private_app=private_app,
                 )
+                masked_boxes: list[tuple[int, int, int, int]] = []
+                if mask_passwords or custom_mask_regions:
+                    from .live_vision import mask_sensitive_uia_regions
+
+                    masked_img, masked_boxes = mask_sensitive_uia_regions(
+                        masked_img,
+                        uia_snap if mask_passwords else None,
+                        crop_offset=crop_offset,
+                        custom_regions=custom_mask_regions,
+                    )
                 cap_ms = (time.monotonic() - t_cap) * 1000.0
                 with self._lock:
                     prev_luma = self._last_luma
@@ -624,8 +655,8 @@ class PerceptionService:
                         digest = hashlib.sha256(new_luma[:4096]).hexdigest()[:12]
                         self._last_frame_ref = f"frm_{int(now * 1000)}_{digest}"
                     frame_ref = self._last_frame_ref
-                    # Major layout shift (>= 15% screen change) invalidates cached UIA element IDs (§5.2)
-                    if diff_ratio >= 0.15:
+                    # Major layout shift (>= 15% screen change vs previous frame) invalidates cached UIA element IDs (§5.2)
+                    if prev_luma is not None and diff_ratio >= 0.15:
                         self._cached_uia = None
                         layout_invalidated = True
                 captured = CapturedFrame(
@@ -641,20 +672,10 @@ class PerceptionService:
                     diff_ratio=round(diff_ratio, 4),
                     changed_regions=regions,
                     screenshot_ref=frame_ref,
+                    masked_regions=masked_boxes,
                 )
                 with self._lock:
                     self._last_captured_frame = captured
-
-        uia_snap: UITreeSnapshot | None = None
-        if include_uia:
-            with self._lock:
-                cached = self._cached_uia
-            if cached is not None and (now - cached.observed_at) <= self.uia_cache_ttl_s and cached.window_hwnd == win.hwnd:
-                uia_snap = cached
-            else:
-                uia_snap = self.uia.snapshot_window(None if win.is_chief_window else (win.hwnd or None), app_id=win.process_name)
-                with self._lock:
-                    self._cached_uia = uia_snap
 
         # Lazy OCR: run ONLY when requested OR when UIA cannot expose controls (custom/canvas/access-denied/empty)
         ocr_regions: list[OcrRegion] = []

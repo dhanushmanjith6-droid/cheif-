@@ -1,32 +1,34 @@
-# Contributing to Chief
+# Contributing to CHIEF
 
-Thank you for helping make Chief faster, safer, and easier to audit!
+Thank you for helping make CHIEF faster, safer, and easier to audit.
 
 ## Development Setup (Windows 10/11 x64)
 
-1. **Prerequisites:** Python 3.11+ (3.12 recommended) and `.NET SDK 8.0+` / `10.0` (for the native WPF shell `app_win/ChiefShell.csproj`).
-2. **Virtual environment:**
+1. **Prerequisites:** Python 3.11+ (3.12 verified on Windows 11).
+2. **Virtual environment & pinned extras:**
    ```powershell
    python -m venv .venv
-   .\.venv\Scripts\python.exe -m pip install pillow pyautogui pyperclip websockets google-genai
+   .\.venv\Scripts\python.exe -m pip install -e ".[chief,dev]"
    ```
-3. **Build the native Windows WPF shell:**
+3. **Verify environment & security baseline:**
    ```powershell
-   dotnet build app_win\ChiefShell.csproj -c Release --configfile app_win\NuGet.Config
+   .\.venv\Scripts\python.exe chief.py doctor --provider fake:demo
+   .\.venv\Scripts\python.exe chief.py bench --profile
    ```
 
 ## Running the Offline Verification Suite
 
-All unit, safety/privacy matrix, and `FixtureApp` E2E tests **must** run 100% offline with zero network calls, zero API keys, and zero real OS input injection:
+All unit, integration, adversarial, and benchmark tests **must** run offline with zero real API keys and zero unintended OS input injection:
 
 ```powershell
-$env:PYTHONPATH = "src;."
+$env:PYTHONPATH = ".;src"
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-## Code Rules
+## Architecture & Code Rules
 
-- **Safety gate invariant:** Every action path (GUI, CLI, voice instant commands, MCP tools, WebSocket brain, and custom `@chief_tool` plugins) **must** pass through Chief's safety gate and active mode.
-- **No secrets on disk:** Never write API keys or raw typed text to files or logs. Always pass log/report strings through `freefall.redact.redact` and `freefall.typed_text.scrub`.
-- **Thin HTTP over vendor SDKs:** Add or update provider integrations in `chief_app/providers_catalog.py` using stdlib HTTP / SSE rather than adding heavy vendor SDK dependencies.
-- **Upstream Freefall sync:** Keep `src/freefall/` aligned with upstream tags using `python scripts/sync_upstream_freefall.py --check` (see `docs/UPSTREAM_SYNC.md`).
+- **Single authoritative action path:** Every action path (Glass Orb/Menu/HUD, Voice, CLI, MCP, WebSocket, and specialist agents) must pass through `SessionManager`, `PolicyGate` (`chief/policy.py`), and `InputBroker` (`chief/input_broker.py`).
+- **No secrets on disk or in frontend JS:** API keys belong strictly in `SecretVault` (`chief/secret_vault.py`, Windows Credential Manager / DPAPI) or environment variables (`DEEPSEEK_API_KEY`, etc.). All logs and diagnostics pass through `redact_secrets()` and `freefall.typed_text`.
+- **Provider integrations:** Add or update model adapters inside `chief/providers.py` using thin HTTP/SSE (`httpx` / `urllib`) with accurate `ModelCapabilities` declarations (`vision=False` on text-only models).
+- **Zero unreviewed dependencies:** Prefer Python 3.12 stdlib and existing `.venv` packages.
+- **Upstream Freefall sync:** Keep `src/freefall/` aligned via `python scripts/sync_upstream_freefall.py --check` (see `docs/UPSTREAM_SYNC.md`).

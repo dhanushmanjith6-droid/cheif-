@@ -334,3 +334,52 @@ class AuditEvent:
     status: str = ""
     summary: str = ""
     timestamp: float = field(default_factory=time.time)
+
+
+@dataclass(frozen=True)
+class SandboxQuota:
+    """Resource and permission bounds for sandboxed terminal/code execution (CHIEF 5.0)."""
+
+    max_wall_s: float = 20.0
+    max_output_bytes: int = 262_144
+    allow_network: bool = False
+    allowed_roots: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class CheckpointReview:
+    """Human-reviewable summary before resuming a persisted task checkpoint (CHIEF 5.0 Phase 7)."""
+
+    task_id: str
+    goal: str
+    completed_steps: tuple[str, ...]
+    pending_steps: tuple[str, ...]
+    approval_required_steps: tuple[str, ...]
+    expired: bool = False
+    safe_to_resume: bool = True
+    warning: str = ""
+
+
+@dataclass(frozen=True)
+class AuditChainEntry:
+    """Hash-chained tamper-evident audit entry (CHIEF 5.0 Phase 17)."""
+
+    seq: int
+    timestamp: float
+    event_type: str
+    payload: dict[str, Any]
+    prev_hash: str
+    entry_hash: str
+
+
+@dataclass(frozen=True)
+class SpecialistOutcome:
+    """Structured result emitted by a scoped specialist agent before independent verification (CHIEF 5.0 Phase 16)."""
+
+    specialist: str
+    ok: bool
+    summary: str
+    artifacts: tuple[str, ...] = ()
+    evidence: dict[str, Any] = field(default_factory=dict)
+    verified_by_critic: bool = False
+    critic_note: str = ""

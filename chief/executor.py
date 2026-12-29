@@ -1845,6 +1845,9 @@ class ChiefEngine:
         self.abort_event = threading.Event()
         self.session_mgr = session_mgr or SessionManager(release_inputs_fn=release_all_inputs)
         self.perception = perception or PerceptionService(session_id=self.session_mgr.session.session_id)
+        if self.perception.live_stream is None:
+            self.perception.attach_live_stream(bus=self.session_mgr.bus)
+        self.live_vision = self.perception.live_stream
         self.input_broker = input_broker or InputBroker(
             self.session_mgr,
             uia_adapter=self.perception.uia,

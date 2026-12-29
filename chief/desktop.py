@@ -41,13 +41,29 @@ from .executor import (
     paste_image_into_paint,
     paste_image_into_paint3d,
 )
+from .ai_pointer import AIPointerConfig, AIPointerController
+from .contracts import PermissionScope
+from .glass_icons import GLASS_ICONS
+from .glass_menu_html import MENU_HTML, SETTINGS_HTML
+from .glass_orb import ORB_THEMES, compute_safe_orb_position, glass_orb_frames
 from .hud_html import HUD_HTML
 from .input_broker import SPEED_PROFILES
 from .overlay import DesktopOverlayManager
 from .pc_tools import get_system_stats, prewarm_app_index
 from .policy import is_trusted_local_origin
-from .providers import PROVIDER_MODELS, prewarm_connections, select_best_model
+from .providers import (
+    CLOUD_BASE_URLS,
+    LOCAL_BASE_URLS,
+    PROVIDER_MODELS,
+    discover_provider_models,
+    get_model_capabilities,
+    get_provider_telemetry,
+    prewarm_connections,
+    select_best_model,
+    test_provider_connection,
+)
 from .router import MODES
+from .secret_vault import SecretVault, get_default_vault
 from .server import is_autostart_enabled, set_autostart
 from .storage import DATA_DIR, HistoryStore, RotatingLog, redact_secrets
 from .voice import INDIAN_VOICES, ChiefTTS, WakeListener, fix_mic_level, list_mics, prewarm_stt
@@ -57,7 +73,15 @@ WDA_EXCLUDEFROMCAPTURE = 0x11
 SETTINGS_PATH = DATA_DIR / "desktop.json"
 
 _DEFAULTS: dict[str, Any] = {
-    "accent": "ultron",
+    "accent": "iridescent-glass",
+    "ui_mode": "dark",
+    "icon_style": "glass_3d",
+    "orb_size": 96,
+    "glow_intensity": 0.85,
+    "animation_intensity": 0.85,
+    "animation_speed": 1.0,
+    "reduced_motion": False,
+    "notifications": True,
     "listening": True,
     "direct_commands": False,
     "hands_free": False,
@@ -65,8 +89,35 @@ _DEFAULTS: dict[str, Any] = {
     "widget": True,
     "mode": "drive",
     "mouse_speed": "balanced",
+    "active_provider": "deepseek",
+    "default_model": "deepseek:deepseek-chat",
+    "vision_model": "",
     "model": "",
+    "temperature": 0.2,
+    "streaming": True,
+    "provider_base_urls": {
+        "deepseek": "https://api.deepseek.com",
+        "openai": "https://api.openai.com/v1",
+        "openrouter": "https://openrouter.ai/api/v1",
+        "ollama": "http://127.0.0.1:11434/v1",
+    },
+    "enabled_providers": {
+        "deepseek": True,
+        "gemini": True,
+        "openai": True,
+        "anthropic": True,
+        "openrouter": True,
+        "ollama": True,
+    },
+    "pointer_enabled": True,
+    "pointer_color": "#22d3ee",
+    "pointer_glow": 0.85,
+    "pointer_click_effects": True,
+    "pointer_target_highlight": True,
+    "screen_observation": True,
+    "require_approval_sensitive": True,
     "voice": "Indian Male (Prabhat)",
+    "voice_language": "en-IN",
     "mic": "",
     "pause_s": 0.55,
     "follow_up_s": 8.0,
@@ -266,9 +317,35 @@ class ChiefHUDServer:
                     return {}
 
             def do_GET(self) -> None:
-                path = self.path.split("?", 1)[0]
+                from urllib.parse import parse_qs, urlparse
+
+                parsed = urlparse(self.path)
+                path = parsed.path
+                qs = parse_qs(parsed.query)
                 if path in ("/", "/chief", "/hud"):
                     self._send_bytes(HUD_HTML.encode("utf-8"), "text/html; charset=utf-8")
+                elif path == "/menu":
+                    self._send_bytes(MENU_HTML.encode("utf-8"), "text/html; charset=utf-8")
+                elif path == "/settings":
+                    self._send_bytes(SETTINGS_HTML.encode("utf-8"), "text/html; charset=utf-8")
+                elif path == "/v1/chief/icons":
+                    self._send_json({"ok": True, "icons": GLASS_ICONS})
+                elif path == "/v1/chief/api/status":
+                    self._send_json(app_ref.api_status_snapshot())
+                elif path == "/v1/chief/api/models":
+                    prov = str((qs.get("provider") or [app_ref.settings.get("active_provider", "deepseek")])[0])
+                    live = str((qs.get("live") or ["0"])[0]) == "1"
+                    if live:
+                        base_map = app_ref.settings.get("provider_base_urls") or {}
+                        disc = discover_provider_models(
+                            prov,
+                            base_url=str(base_map.get(prov) or ""),
+                            vault=app_ref.vault,
+                        )
+                        self._send_json(disc)
+                    else:
+                        curated = [get_model_capabilities(s).to_dict() for s in PROVIDER_MODELS if s.startswith(f"{prov}:")]
+                        self._send_json({"ok": True, "vendor": prov, "live": False, "models": curated, "error": ""})
                 elif path == "/v1/chief/health":
                     self._send_json({"ok": True, "app": "chief", "version": CHIEF_VERSION})
                 elif path == "/v1/chief/state":
@@ -389,6 +466,72 @@ class ChiefHUDServer:
                     else:
                         ok_h = app_ref.history.delete_task(str(body.get("task_id") or ""))
                         self._send_json({"ok": ok_h})
+                elif path == "/v1/chief/live_vision":
+                    lv = app_ref.engine.live_vision
+                    op = str(body.get("op") or "status").lower()
+                    if lv is not None:
+                        if op in ("configure", "start"):
+                            lv.configure(
+                                target_fps=body.get("target_fps"),
+                                selected_app=body.get("selected_app"),
+                                crop_to_window=body.get("crop_to_window"),
+                                mask_sensitive_regions=body.get("mask_sensitive_regions"),
+                            )
+                        if op == "start":
+                            lv.start()
+                        elif op == "stop":
+                            lv.stop()
+                    app_ref._push_sse(force=True)
+                    self._send_json({"ok": lv is not None, "live_vision": lv.status_snapshot() if lv else {}})
+                elif path == "/v1/chief/api/key":
+                    self._send_json(app_ref.manage_api_key(body))
+                elif path == "/v1/chief/api/test":
+                    self._send_json(app_ref.test_api_connection(body))
+                elif path == "/v1/chief/pointer":
+                    op = str(body.get("op") or "configure").lower()
+                    if op == "restore_cursor":
+                        cfg = app_ref.pointer.restore_normal_cursor()
+                        app_ref.update_settings({"pointer_enabled": False})
+                    else:
+                        cfg = app_ref.pointer.update_config(body)
+                        sync_patch = {}
+                        if "enabled" in body:
+                            sync_patch["pointer_enabled"] = bool(cfg["enabled"])
+                        if "color" in body:
+                            sync_patch["pointer_color"] = cfg["color"]
+                        if "glow_intensity" in body:
+                            sync_patch["pointer_glow"] = cfg["glow_intensity"]
+                        if "click_effects" in body:
+                            sync_patch["pointer_click_effects"] = bool(cfg["click_effects"])
+                        if "target_highlight" in body:
+                            sync_patch["pointer_target_highlight"] = bool(cfg["target_highlight"])
+                        if sync_patch:
+                            app_ref.update_settings(sync_patch)
+                    self._send_json({"ok": True, "pointer": app_ref.pointer.snapshot()})
+                elif path == "/v1/chief/permissions":
+                    scope_raw = str(body.get("scope") or "").strip().lower()
+                    try:
+                        sc = PermissionScope(scope_raw)
+                        if body.get("grant", True):
+                            app_ref.engine.session_mgr.grant_scope(sc)
+                        else:
+                            app_ref.engine.session_mgr.revoke_scope(sc)
+                        app_ref._push_sse(force=True)
+                        self._send_json({"ok": True, "scope": sc.value, "granted": bool(body.get("grant", True))})
+                    except ValueError:
+                        self._send_json({"ok": False, "error": f"Unknown permission scope '{scope_raw}'."}, status=400)
+                elif path == "/v1/chief/autostart":
+                    st = set_autostart(bool(body.get("enabled", False)))
+                    self._send_json({"ok": True, "enabled": st})
+                elif path == "/v1/chief/open_menu":
+                    app_ref.open_glass_menu()
+                    self._send_json({"ok": True})
+                elif path == "/v1/chief/open_settings":
+                    app_ref.open_settings_window()
+                    self._send_json({"ok": True})
+                elif path == "/v1/chief/exit":
+                    threading.Timer(0.15, app_ref.shutdown).start()
+                    self._send_json({"ok": True})
                 else:
                     self._send_json({"error": "not found"}, status=404)
 
@@ -471,8 +614,13 @@ class ChiefOrbWidget:
                 dpi = int(ctypes.windll.user32.GetDpiForSystem())
             except Exception:
                 dpi = 96
-        self.SIZE = max(84, round(96 * dpi / 96))
-        self.LABEL_H = round(self.SIZE * 0.30)
+        self.SIZE = max(64, min(140, round(int(app.settings.get("orb_size", 96)) * dpi / 96)))
+        self.LABEL_H = round(self.SIZE * 0.28)
+        self._hovered = False
+        self._orb_theme = str(app.settings.get("accent", "cyan-violet"))
+        self._icon_style = str(app.settings.get("icon_style", "glass_3d"))
+        self._glow = float(app.settings.get("glow_intensity", 0.85))
+        self._reduced = bool(app.settings.get("reduced_motion", False))
 
         self.root = tk.Tk()
         self.root.withdraw()
@@ -494,20 +642,20 @@ class ChiefOrbWidget:
         self.img_id = self.canvas.create_image(0, 0, anchor="nw")
         font = ("Cascadia Mono", max(9, round(self.SIZE * 0.145)), "bold")
         ty = self.SIZE + self.LABEL_H // 2
-        self.canvas.create_text(self.SIZE // 2 + 1, ty + 1, text="C·H·I·E·F", fill="#1a0202", font=font)
-        self.canvas.create_text(self.SIZE // 2, ty, text="C·H·I·E·F", fill="#ff3b2e", font=font)
+        self.canvas.create_text(self.SIZE // 2 + 1, ty + 1, text="C·H·I·E·F", fill="#030712", font=font)
+        self.canvas.create_text(self.SIZE // 2, ty, text="C·H·I·E·F", fill="#67e8f9", font=font)
 
-        # Default to top-left companion position (user can drag anywhere and position persists)
+        # Default to unobtrusive corner position (clamped safely across multiple monitors)
         pos = app.settings.get("widget_pos")
-        x, y = (int(pos[0]), int(pos[1])) if isinstance(pos, (list, tuple)) and len(pos) == 2 else (24, 24)
+        monitors_b: list[tuple[int, int, int, int]] = []
         if os.name == "nt":
             try:
                 gm = ctypes.windll.user32.GetSystemMetrics
                 vx, vy, vw, vh = gm(76), gm(77), gm(78), gm(79)
-                x = min(max(vx, x), vx + vw - self.SIZE)
-                y = min(max(vy, y), vy + vh - self.SIZE)
+                monitors_b = [(vx, vy, vx + vw, vy + vh)]
             except Exception:
-                pass
+                monitors_b = []
+        x, y = compute_safe_orb_position(pos, self.SIZE, monitors_b)
         self.win.geometry(f"{self.SIZE}x{self.SIZE + self.LABEL_H}+{x}+{y}")
 
         # Exclude orb itself from Chief's screen capture
@@ -526,18 +674,32 @@ class ChiefOrbWidget:
         self.shown: bool | None = None
 
         def _render_all() -> None:
-            for st in ("idle", "hearing", "speaking", "thinking", "follow", "paused", "error", "starting"):
+            orb_states = ("idle", "hover", "hearing", "speaking", "thinking", "follow", "paused", "completed", "error", "starting")
+            for st in orb_states:
                 if self.app.done:
                     return
                 try:
-                    self.pil[st] = orb_frames(ChiefDesktopApp.COLORS[st], self.SIZE, n=32, active=st in self.ACTIVE)
+                    if self._icon_style == "neural_mesh":
+                        self.pil[st] = orb_frames(ChiefDesktopApp.COLORS.get(st, (34, 211, 238)), self.SIZE, n=28, active=st in self.ACTIVE)
+                    else:
+                        theme_key = self._orb_theme if self._orb_theme in ORB_THEMES else "iridescent-glass"
+                        self.pil[st] = glass_orb_frames(
+                            st,
+                            size=self.SIZE,
+                            n=1 if self._reduced else 24,
+                            theme=theme_key,
+                            glow_intensity=self._glow,
+                            reduced_motion=self._reduced,
+                        )
                 except Exception:
                     pass
 
         threading.Thread(target=_render_all, daemon=True, name="chief-orb-render").start()
 
-        self.menu = tk.Menu(self.win, tearoff=0, bg="#140405", fg="#ffe8e4", activebackground="#ff2a1f", activeforeground="#ffffff")
-        self.menu.add_command(label="Open Chief HUD", command=self.app.open_hud)
+        self.menu = tk.Menu(self.win, tearoff=0, bg="#0a1020", fg="#eaf7ff", activebackground="#22d3ee", activeforeground="#060a16")
+        self.menu.add_command(label="Open Glass Menu", command=self.app.open_glass_menu)
+        self.menu.add_command(label="Open Settings (DeepSeek API)", command=self.app.open_settings_window)
+        self.menu.add_command(label="Open Full HUD", command=self.app.open_hud)
         self.menu.add_command(label="Toggle Listening", command=lambda: self.app.update_settings({"listening": not self.app.settings.get("listening")}))
         self.menu.add_command(label="Stop Speaking / Action", command=self.app.emergency_stop)
         self.menu.add_command(label="Hide Orb (Ctrl+Alt+U)", command=self.app.toggle_widget)
@@ -545,6 +707,8 @@ class ChiefOrbWidget:
         self.menu.add_command(label="Quit Chief", command=self.app.shutdown)
 
         for ev, fn in (
+            ("<Enter>", lambda _e: setattr(self, "_hovered", True)),
+            ("<Leave>", lambda _e: setattr(self, "_hovered", False)),
             ("<ButtonPress-1>", self._down),
             ("<B1-Motion>", self._drag),
             ("<ButtonRelease-1>", self._up),
@@ -569,7 +733,8 @@ class ChiefOrbWidget:
         if self.press and self.press[4]:
             self.app.update_settings({"widget_pos": [self.win.winfo_x(), self.win.winfo_y()]})
         else:
-            self.app.open_hud()
+            # Left-click opens the compact futuristic Glass Dropdown Menu anchored beside the orb!
+            self.app.open_glass_menu(anchor_xy=(self.win.winfo_x(), self.win.winfo_y() + self.SIZE + 8))
         self.press = None
 
     def _frame(self) -> None:
@@ -580,12 +745,14 @@ class ChiefOrbWidget:
                 pass
             return
         state = self.app.state or "starting"
+        if self._hovered and state == "idle":
+            state = "hover"
         visible = bool(self.app.settings.get("widget", True))
         if visible != self.shown:
             (self.win.deiconify if visible else self.win.withdraw)()
             self.shown = visible
         if visible:
-            self.win.attributes("-topmost", True, "-alpha", self.ALPHA.get(state, 0.9))
+            self.win.attributes("-topmost", True, "-alpha", self.ALPHA.get(state, 0.94))
             from PIL import ImageTk
 
             for st in (state, "idle"):
@@ -594,7 +761,9 @@ class ChiefOrbWidget:
             frames = self.frames.get(state) or self.frames.get("idle")
             if frames:
                 self.tick += 1
-                idx = self.tick if state in self.ACTIVE else self.tick // 2
+                spd = max(0.5, min(2.0, float(self.app.settings.get("animation_speed", 1.0))))
+                step_div = 1 if (state in self.ACTIVE or state == "hover" or spd >= 1.3) else 2
+                idx = self.tick // step_div
                 self.canvas.itemconfigure(self.img_id, image=frames[idx % len(frames)])
         self.root.after(68, self._frame)
 
@@ -607,29 +776,47 @@ class ChiefOrbWidget:
 # ---------------------------------------------------------------------------
 class ChiefDesktopApp:
     COLORS: dict[str, tuple[int, int, int]] = {
-        "idle": (255, 42, 31),
-        "follow": (255, 95, 40),
-        "hearing": (255, 72, 52),
-        "thinking": (255, 152, 32),
-        "speaking": (255, 30, 20),
-        "paused": (115, 110, 110),
-        "error": (190, 20, 200),
-        "starting": (125, 95, 95),
+        "idle": (34, 211, 238),
+        "hover": (56, 189, 248),
+        "follow": (59, 130, 246),
+        "hearing": (34, 211, 238),
+        "listening": (34, 211, 238),
+        "thinking": (139, 92, 246),
+        "working": (139, 92, 246),
+        "speaking": (96, 165, 250),
+        "paused": (251, 191, 36),
+        "waiting": (251, 191, 36),
+        "completed": (52, 211, 153),
+        "error": (251, 113, 133),
+        "starting": (99, 102, 241),
     }
     TIPS: dict[str, str] = {
         "idle": 'Chief: listening ("Chief" or direct command)',
+        "hover": "Chief: click to open Glass Menu",
         "follow": "Chief: listening for follow-up",
         "hearing": "Chief: hearing you",
+        "listening": "Chief: listening",
         "thinking": "Chief: processing",
+        "working": "Chief: working",
         "speaking": "Chief: speaking",
-        "paused": "Chief: microphone off",
-        "error": "Chief: microphone issue",
+        "paused": "Chief: waiting / microphone off",
+        "waiting": "Chief: waiting for review",
+        "completed": "Chief: task completed",
+        "error": "Chief: issue detected",
         "starting": "Chief: starting neural core",
     }
 
-    def __init__(self, *, port: int = 8765, settings_path: Path | None = None, history_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        port: int = 8765,
+        settings_path: Path | None = None,
+        history_dir: Path | None = None,
+        vault: SecretVault | None = None,
+    ) -> None:
         self._settings_path = settings_path or SETTINGS_PATH
         self.settings = load_desktop_settings(self._settings_path)
+        self.vault = vault or get_default_vault()
         self.history = HistoryStore(history_dir) if history_dir is not None else HistoryStore()
         self.logger = RotatingLog()
         self.engine = ChiefEngine(
@@ -638,6 +825,17 @@ class ChiefDesktopApp:
             mouse_speed=str(self.settings.get("mouse_speed", "balanced")),
         )
         self.overlay = DesktopOverlayManager(self.engine.session_mgr)
+        self.pointer = AIPointerController(
+            self.engine.session_mgr,
+            AIPointerConfig(
+                enabled=bool(self.settings.get("pointer_enabled", True)),
+                color=str(self.settings.get("pointer_color", "#22d3ee")),
+                glow_intensity=float(self.settings.get("pointer_glow", 0.85)),
+                click_effects=bool(self.settings.get("pointer_click_effects", True)),
+                target_highlight=bool(self.settings.get("pointer_target_highlight", True)),
+                reduced_motion=bool(self.settings.get("reduced_motion", False)),
+            ),
+        )
 
         self.state = "starting"
         self.level = 0.0
@@ -761,6 +959,7 @@ class ChiefDesktopApp:
             "screen_sharing_active": bool(self.engine.perception.screen_sharing_active or self.busy),
             "control_plane": self.engine.session_mgr.snapshot_control_plane(),
             "overlay": self.overlay.snapshot(),
+            "pointer": self.pointer.snapshot(),
         }
         if include_catalog:
             data["catalog"] = {
@@ -796,6 +995,19 @@ class ChiefDesktopApp:
                 save_desktop_settings(self.settings, self._settings_path)
         if "local_only" in patch:
             self.engine.session_mgr.set_local_only(bool(patch["local_only"]))
+        ptr_patch: dict[str, Any] = {}
+        for s_key, p_key in (
+            ("pointer_enabled", "enabled"),
+            ("pointer_color", "color"),
+            ("pointer_glow", "glow_intensity"),
+            ("pointer_click_effects", "click_effects"),
+            ("pointer_target_highlight", "target_highlight"),
+            ("reduced_motion", "reduced_motion"),
+        ):
+            if s_key in patch:
+                ptr_patch[p_key] = patch[s_key]
+        if ptr_patch:
+            self.pointer.update_config(ptr_patch)
         if "speak" in patch:
             self.tts.enabled = bool(self.settings["speak"])
             if not self.tts.enabled:
@@ -923,6 +1135,7 @@ class ChiefDesktopApp:
             self.heard_live = ""
             self.append_log("user", cmd)
             self.set_state("thinking")
+            had_error = False
 
             def _on_sentence(sent: str) -> None:
                 nonlocal spoke_streaming
@@ -936,7 +1149,10 @@ class ChiefDesktopApp:
                 res = self.engine.execute(
                     cmd,
                     mode=str(self.settings.get("mode", "drive")),
-                    provider=str(self.settings.get("model", "")) or select_best_model(),
+                    provider=str(self.settings.get("model", "")) or select_best_model(
+                        enabled_providers=self.settings.get("enabled_providers"),
+                        default_model=str(self.settings.get("default_model", "")),
+                    ),
                     on_log=lambda m: self.append_log("chief", m),
                     on_art=lambda im, _note: self.set_art(im),
                     on_sentence=_on_sentence,
@@ -944,18 +1160,111 @@ class ChiefDesktopApp:
                 if not spoke_streaming:
                     self.first_word_ms = (time.monotonic() - t0) * 1000.0
                 if res.error:
+                    had_error = True
                     self.append_log("system", f"Error: {res.error}")
                 elif res.answer and not spoke_streaming and self.tts.enabled:
                     self.tts.speak(res.answer.splitlines()[0][:200])
             except Exception as exc:
+                had_error = True
                 self.append_log("system", f"Error: {redact_secrets(str(exc))}")
             finally:
                 self.busy = False
                 self.ears.ignore_while_acting = False
                 self.ears.conversing = True
-                self.set_state("speaking" if self.tts.is_speaking else ("idle" if self.ears.is_running else "paused"))
+                if had_error:
+                    self.set_state("error")
+                elif self.tts.is_speaking:
+                    self.set_state("speaking")
+                else:
+                    self.set_state("completed")
+                    threading.Timer(1.4, lambda: None if (self.done or self.busy) else self.set_state("idle" if self.ears.is_running else "paused")).start()
 
         threading.Thread(target=_worker, daemon=True, name=f"chief-cmd-{source}").start()
+
+    def api_status_snapshot(self) -> dict[str, Any]:
+        """Return safe non-secret API status metadata for Settings UI (NEVER returns raw keys)."""
+        base_map = dict(self.settings.get("provider_base_urls") or {})
+        enabled_map = dict(self.settings.get("enabled_providers") or {})
+        statuses = self.vault.all_statuses()
+        providers_out: dict[str, Any] = {}
+        for vendor in ("deepseek", "gemini", "openai", "anthropic", "openrouter", "ollama", "openai-compatible"):
+            st = dict(statuses.get(vendor) or {"vendor": vendor, "configured": vendor == "ollama", "source": "local" if vendor == "ollama" else "unset", "storage_backend": "Local runtime" if vendor == "ollama" else "Not configured", "masked": ""})
+            st["base_url"] = str(base_map.get(vendor) or LOCAL_BASE_URLS.get(vendor) or CLOUD_BASE_URLS.get(vendor, ""))
+            st["enabled"] = bool(enabled_map.get(vendor, True))
+            st["telemetry"] = get_provider_telemetry(vendor)
+            providers_out[vendor] = st
+        active_model = str(self.settings.get("model") or select_best_model())
+        active_provider = str(self.settings.get("active_provider") or active_model.split(":", 1)[0])
+        return {
+            "ok": True,
+            "active_provider": active_provider,
+            "active_model": active_model,
+            "default_model": str(self.settings.get("default_model") or "deepseek:deepseek-chat"),
+            "active_capabilities": get_model_capabilities(active_model).to_dict(),
+            "providers": providers_out,
+        }
+
+    def manage_api_key(self, body: dict[str, Any]) -> dict[str, Any]:
+        op = str(body.get("op") or "save").lower()
+        provider = str(body.get("provider") or "deepseek").strip().lower()
+        base_url = str(body.get("base_url") or "").strip()
+        if base_url:
+            urls = dict(self.settings.get("provider_base_urls") or {})
+            urls[provider] = base_url
+            self.update_settings({"provider_base_urls": urls})
+
+        if op == "remove":
+            ok, msg = self.vault.remove_key(provider)
+            return {"ok": ok, "message": msg, "status": self.vault.key_status(provider)}
+
+        api_key = str(body.get("api_key") or "").strip()
+        if op == "replace":
+            model = str(body.get("model") or ("deepseek-chat" if provider == "deepseek" else "")).strip()
+            res = self.vault.replace_key_verified(
+                provider,
+                api_key,
+                lambda candidate: test_provider_connection(provider, base_url=base_url, model=model, api_key=candidate, vault=self.vault),
+            )
+            if res.get("ok"):
+                self.update_settings({"active_provider": provider, "model": f"{provider}:{model}" if model else self.settings.get("model", "")})
+            return res
+
+        ok, src_or_err = self.vault.save_key(provider, api_key)
+        if not ok:
+            return {"ok": False, "error": src_or_err, "status": self.vault.key_status(provider)}
+        return {"ok": True, "source": src_or_err, "status": self.vault.key_status(provider)}
+
+    def test_api_connection(self, body: dict[str, Any]) -> dict[str, Any]:
+        provider = str(body.get("provider") or self.settings.get("active_provider") or "deepseek").strip().lower()
+        base_map = dict(self.settings.get("provider_base_urls") or {})
+        base_url = str(body.get("base_url") or base_map.get(provider) or "").strip()
+        model = str(body.get("model") or "").strip()
+        return test_provider_connection(provider, base_url=base_url, model=model, vault=self.vault)
+
+    def _open_compact_app_window(self, path: str, width: int, height: int, anchor_xy: tuple[int, int] | None = None) -> None:
+        url = f"http://{self.server.host}:{self.server.port}{path}"
+
+        def _launch() -> None:
+            if EDGE_PATH is not None:
+                args = [str(EDGE_PATH), f"--app={url}", f"--window-size={width},{height}"]
+                if anchor_xy is not None:
+                    args.append(f"--window-position={int(anchor_xy[0])},{int(anchor_xy[1])}")
+                try:
+                    subprocess.Popen(args, creationflags=_CREATE_NO_WINDOW)
+                    return
+                except Exception:
+                    pass
+            webbrowser.open(url)
+
+        threading.Thread(target=_launch, daemon=True, name=f"chief-open-{path.strip('/')}").start()
+
+    def open_glass_menu(self, anchor_xy: tuple[int, int] | None = None) -> None:
+        """Open the compact floating glass dropdown menu anchored beside the orb."""
+        self._open_compact_app_window("/menu", 340, 620, anchor_xy=anchor_xy)
+
+    def open_settings_window(self) -> None:
+        """Open the compact glass settings panel (including DeepSeek API key management)."""
+        self._open_compact_app_window("/settings", 440, 680)
 
     def open_hud(self) -> None:
         """Focus existing Chief HUD window if already open; otherwise open ONE frameless Edge app window."""

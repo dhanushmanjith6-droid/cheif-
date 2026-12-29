@@ -22,7 +22,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .contracts import ActionResult, ErrorCode, ResultTruth
+from .contracts import ActionRequest, ActionResult, CheckpointReview, ErrorCode, ResultTruth, RiskLevel
+from .policy import classify_action
+from .safety_hardening import is_submit_like_action
 from .planner import OrchestrationReport, TaskGraph, TaskNode
 from .storage import DATA_DIR, redact_secrets
 
@@ -169,7 +171,64 @@ class TaskCheckpointStore:
             nodes=nodes,
             version=int(data.get("plan_version") or 1),
         )
+        # Phase 7: strip any stale approval IDs from pending HIGH/CRITICAL or submit-like steps so resume requires fresh approval
+        for node in graph.nodes:
+            if node.status == "queued":
+                risk, _sc = classify_action(node.tool_name, node.parameters)
+                if risk in (RiskLevel.HIGH, RiskLevel.CRITICAL) or is_submit_like_action(
+                    ActionRequest(action_type=node.tool_name, parameters=node.parameters, risk_level=risk)
+                ):
+                    node.approval_id = ""
         return graph, ""
+
+    def review_checkpoint(self, task_id: str, orchestrator: ClosedLoopOrchestrator) -> CheckpointReview:
+        """Build a human-reviewable checkpoint summary before resuming (CHIEF 5.0 Phase 7)."""
+        data = self.load_raw(task_id)
+        if data is None:
+            return CheckpointReview(task_id=task_id, goal="", completed_steps=(), pending_steps=(), approval_required_steps=(), safe_to_resume=False, warning="Checkpoint not found.")
+        updated_at = float(data.get("updated_at") or 0.0)
+        expired = bool(updated_at > 0 and (time.time() - updated_at) > self.max_age_s)
+        done_ids: list[str] = []
+        pending_ids: list[str] = []
+        apr_ids: list[str] = []
+        non_idemp_interrupted = False
+        for raw in data.get("nodes") or []:
+            sid = str(raw.get("step_id") or "")
+            st = str(raw.get("status") or "queued")
+            tname = str(raw.get("tool_name") or "")
+            params = dict(raw.get("parameters") or {})
+            if st in ("verified", "attempted_unverified"):
+                done_ids.append(sid)
+            else:
+                pending_ids.append(sid)
+                spec = orchestrator.registry.get(tname)
+                is_idemp = raw.get("idempotent")
+                if is_idemp is None:
+                    is_idemp = bool(spec.idempotent) if spec is not None else False
+                if st == "active" and not is_idemp:
+                    non_idemp_interrupted = True
+                risk, _sc = classify_action(tname, params)
+                if risk in (RiskLevel.HIGH, RiskLevel.CRITICAL) or is_submit_like_action(
+                    ActionRequest(action_type=tname, parameters=params, risk_level=risk)
+                ):
+                    apr_ids.append(sid)
+        warn = ""
+        if expired:
+            warn = "Checkpoint expired."
+        elif non_idemp_interrupted:
+            warn = "Interrupted mid-flight on a non-idempotent step; manual review required."
+        elif apr_ids:
+            warn = f"Fresh approval required before resuming step(s): {', '.join(apr_ids)}."
+        return CheckpointReview(
+            task_id=task_id,
+            goal=str(data.get("goal") or ""),
+            completed_steps=tuple(done_ids),
+            pending_steps=tuple(pending_ids),
+            approval_required_steps=tuple(apr_ids),
+            expired=expired,
+            safe_to_resume=(not expired and not non_idemp_interrupted),
+            warning=warn,
+        )
 
 
 # ---------------------------------------------------------------------------

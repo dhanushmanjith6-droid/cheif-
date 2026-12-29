@@ -211,7 +211,7 @@ class InputBroker:
             },
         )
 
-    def _move_cursor_smooth(self, tx: int, ty: int, token: CancellationToken) -> tuple[bool, ErrorCode, str]:
+    def _move_cursor_smooth(self, tx: int, ty: int, token: CancellationToken, *, state: str = "moving") -> tuple[bool, ErrorCode, str]:
         """Move pointer in small interruptible waypoints so Stop or Human Takeover wins mid-flight."""
         aborted, code, reason = self._is_aborted(token)
         if aborted:
@@ -224,6 +224,7 @@ class InputBroker:
             self.session_mgr.stop_controller.notify_agent_cursor(tx, ty)
             self.driver.move_to(tx, ty, duration=0.0)
             self.session_mgr.stop_controller.notify_agent_cursor(tx, ty)
+            self.session_mgr.bus.publish("pointer_moved", {"pos": [tx, ty], "state": state})
             return True, ErrorCode.NONE, ""
 
         step_sleep = total_dur / max(1, steps)
@@ -237,6 +238,7 @@ class InputBroker:
             self.session_mgr.stop_controller.notify_agent_cursor(nx, ny)
             self.driver.move_to(nx, ny, duration=0.0)
             self.session_mgr.stop_controller.notify_agent_cursor(nx, ny)
+            self.session_mgr.bus.publish("pointer_moved", {"pos": [nx, ny], "state": state})
             if step_sleep > 0:
                 time.sleep(step_sleep)
         return True, ErrorCode.NONE, ""
@@ -389,7 +391,12 @@ class InputBroker:
                             )
 
                     used_pointer_or_keys = True
-                    moved_ok, m_code, m_reason = self._move_cursor_smooth(px, py, tok)
+                    target_bounds = list(req.target_ref.bounding_box) if (req.target_ref is not None and req.target_ref.bounding_box != (0, 0, 0, 0)) else [px - 18, py - 18, px + 18, py + 18]
+                    self.session_mgr.bus.publish(
+                        "pointer_target",
+                        {"target": [px, py], "bounds": target_bounds, "label": obs_label or act},
+                    )
+                    moved_ok, m_code, m_reason = self._move_cursor_smooth(px, py, tok, state="moving")
                     if not moved_ok:
                         self.driver.release_all()
                         return ActionResult(
@@ -417,6 +424,10 @@ class InputBroker:
                         btn = "right" if act == "right_click" else "left"
                         clicks = 2 if act == "double_click" else 1
                         self.driver.click(button=btn, clicks=clicks)
+                        self.session_mgr.bus.publish(
+                            "pointer_clicked",
+                            {"pos": [px, py], "button": btn, "clicks": clicks, "label": obs_label or act},
+                        )
                     return ActionResult(
                         action_id=req.action_id,
                         status="attempted",
@@ -474,7 +485,11 @@ class InputBroker:
                     txt = str(params.get("text") or "")
                     used_pointer_or_keys = True
                     typed_text.remember(txt)
-                    self.driver.paste_text(txt)
+                    self.session_mgr.bus.publish("pointer_typing", {"active": True, "length": len(txt)})
+                    try:
+                        self.driver.paste_text(txt)
+                    finally:
+                        self.session_mgr.bus.publish("pointer_typing", {"active": False, "length": len(txt)})
                     return ActionResult(
                         action_id=req.action_id,
                         status="attempted",
@@ -532,14 +547,14 @@ class InputBroker:
                             error_message="Drag requires at least 2 points.",
                         )
                     used_pointer_or_keys = True
-                    ok_m0, c0, r0 = self._move_cursor_smooth(pts[0][0], pts[0][1], tok)
+                    ok_m0, c0, r0 = self._move_cursor_smooth(pts[0][0], pts[0][1], tok, state="moving")
                     if not ok_m0:
                         self.driver.release_all()
                         return ActionResult(action_id=req.action_id, status="cancelled", truth=ResultTruth.FAILED, started_at=t0, finished_at=time.monotonic(), error_code=c0, error_message=r0)
                     self.driver.mouse_down("left")
                     try:
                         for px, py in pts[1:]:
-                            ok_seg, cs, rs = self._move_cursor_smooth(px, py, tok)
+                            ok_seg, cs, rs = self._move_cursor_smooth(px, py, tok, state="dragging")
                             if not ok_seg:
                                 return ActionResult(action_id=req.action_id, status="cancelled", truth=ResultTruth.FAILED, started_at=t0, finished_at=time.monotonic(), error_code=cs, error_message=rs)
                     finally:
@@ -674,6 +689,140 @@ class WindowLayoutAdapter:
         if saved.was_maximized:
             ctypes.windll.user32.ShowWindow(int(saved.hwnd), 3)  # SW_MAXIMIZE
         return ok
+
+    @staticmethod
+    def compute_snap_rect(zone: str, work_area: tuple[int, int, int, int] = (0, 0, 1920, 1040)) -> tuple[int, int, int, int]:
+        """Compute exact window snap rectangle `(x, y, width, height)` for multi-window layouts (Phase 4)."""
+        x1, y1, x2, y2 = (int(v) for v in work_area)
+        ww, wh = max(400, x2 - x1), max(300, y2 - y1)
+        z = str(zone or "left").strip().lower().replace("-", "_")
+        if z == "left":
+            return (x1, y1, ww // 2, wh)
+        if z == "right":
+            return (x1 + ww // 2, y1, ww - ww // 2, wh)
+        if z == "top_left":
+            return (x1, y1, ww // 2, wh // 2)
+        if z == "bottom_right":
+            return (x1 + ww // 2, y1 + wh // 2, ww - ww // 2, wh - wh // 2)
+        if z == "center":
+            cw, ch = int(ww * 0.72), int(wh * 0.78)
+            return (x1 + (ww - cw) // 2, y1 + (wh - ch) // 2, cw, ch)
+        return (x1, y1, ww, wh)  # maximize
+
+    def snap_window(self, hwnd: int, zone: str, work_area: tuple[int, int, int, int] = (0, 0, 1920, 1040)) -> bool:
+        x, y, w, h = self.compute_snap_rect(zone, work_area)
+        return self.move_resize(hwnd, x, y, w, h)
+
+
+@dataclass(frozen=True)
+class FocusCheckResult:
+    ok: bool
+    foreground_title: str = ""
+    process_name: str = ""
+    focused_name: str = ""
+    held_modifiers: tuple[str, ...] = ()
+    error_code: ErrorCode = ErrorCode.NONE
+    reason: str = ""
+
+
+class FocusManager:
+    """Validates foreground application, active window, non-password focused field & unheld modifiers (Phase 4)."""
+
+    def __init__(
+        self,
+        *,
+        window_inspector: Callable[[], Any] | None = None,
+        focused_inspector: Callable[[], Any] | None = None,
+        held_modifiers_fn: Callable[[], set[str]] = _default_held_modifiers,
+    ) -> None:
+        self._window_inspector = window_inspector
+        self._focused_inspector = focused_inspector
+        self._held_modifiers_fn = held_modifiers_fn
+
+    def verify_focus_ready(self, *, expected_app: str = "", expected_window: str = "") -> FocusCheckResult:
+        fg_title = ""
+        fg_proc = ""
+        if self._window_inspector is not None:
+            fg = self._window_inspector()
+            fg_title = str(getattr(fg, "title", "") or "")
+            fg_proc = str(getattr(fg, "process_name", "") or "")
+            want = (expected_window or expected_app).strip().lower()
+            if want and want not in fg_title.lower() and want not in fg_proc.lower():
+                return FocusCheckResult(
+                    False,
+                    fg_title,
+                    fg_proc,
+                    error_code=ErrorCode.STALE_STATE,
+                    reason=f"Focus mismatch: expected '{want}', got '{fg_title or fg_proc}'.",
+                )
+        held = tuple(sorted(self._held_modifiers_fn()))
+        if held:
+            return FocusCheckResult(
+                False,
+                fg_title,
+                fg_proc,
+                held_modifiers=held,
+                error_code=ErrorCode.BLOCKED_BY_POLICY,
+                reason=f"Modifier key(s) held: {', '.join(held)}.",
+            )
+        fname = ""
+        if self._focused_inspector is not None:
+            foc = self._focused_inspector()
+            fname = str(getattr(foc, "name", "") or "")
+            if foc is not None and is_password_element(
+                is_password_flag=bool(getattr(foc, "is_password", False)),
+                control_type=str(getattr(foc, "control_type", "") or getattr(foc, "role", "")),
+                name=fname,
+                automation_id=str(getattr(foc, "automation_id", "")),
+            ):
+                return FocusCheckResult(
+                    False,
+                    fg_title,
+                    fg_proc,
+                    focused_name=fname,
+                    error_code=ErrorCode.BLOCKED_BY_POLICY,
+                    reason="Focused control is a password/credential field.",
+                )
+        return FocusCheckResult(True, fg_title, fg_proc, focused_name=fname)
+
+
+class ClipboardAdapter:
+    """Safe, secret-aware clipboard reader/writer with verification (Phase 4)."""
+
+    def __init__(self, *, reader: Callable[[], str] | None = None, writer: Callable[[str], None] | None = None) -> None:
+        self._reader = reader
+        self._writer = writer
+
+    def read_text(self, *, redact: bool = True) -> str:
+        from .storage import redact_secrets
+
+        try:
+            if self._reader is not None:
+                raw = str(self._reader() or "")
+            else:
+                import pyperclip
+
+                raw = str(pyperclip.paste() or "")
+        except Exception:
+            return ""
+        return redact_secrets(raw) if redact else raw
+
+    def write_text(self, text: str) -> tuple[bool, str]:
+        payload = str(text or "")
+        try:
+            if self._writer is not None:
+                self._writer(payload)
+            else:
+                import pyperclip
+
+                pyperclip.copy(payload)
+            typed_text.remember(payload)
+            if self._reader is not None:
+                ok = self._reader() == payload
+                return ok, ("Verified clipboard write." if ok else "Clipboard verification mismatch.")
+            return True, f"Copied {len(payload)} chars to clipboard."
+        except Exception as exc:
+            return False, str(exc)[:140]
 
 
 class SettingsAdapter:

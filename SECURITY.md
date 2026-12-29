@@ -1,36 +1,36 @@
-# Security Policy & Threat Model
+# Security Policy & Threat Model Summary
 
-Chief can see your screen, hear your microphone, and inject mouse/keyboard events when you place it in `drive` or `background` mode. Security and privacy are enforced in code rather than left to prompt instructions alone.
+CHIEF can observe your screen, hear your microphone, and inject mouse/keyboard events in `drive` mode. Security and privacy are enforced in code rather than prompt instructions alone. Full threat model: [THREAT_MODEL.md](docs/security/THREAT_MODEL.md).
 
 ## Core Guarantees
 
-1. **First-Run Disclosure & Consent (`ShareConsentStore`)**
-   - No screenshot or prompt leaves the computer until you explicitly accept which hosted service (`vendor:model`) will receive it.
-   - Switching to a new provider invalidates prior consent and re-prompts before the next frame is sent.
+1. **API Keys & Secrets (`chief/secret_vault.py`)**
+   - Keys are stored in **Windows Credential Manager** (`CredWriteW` / `CredReadW` / `CredDeleteW`) with Current-User **DPAPI** encrypted vault fallback (`~/.chief/secrets.dpapi`), or read from environment variables (`DEEPSEEK_API_KEY`, etc.).
+   - Keys are **never** written to source code, `.env.example`, browser `localStorage`, config JSON, history, prompts, screenshots, or logs.
+   - Key replacement (`replace_key_verified`) validates the new key before overwriting the previous valid key.
+   - All logs and diagnostics pass through `redact_secrets()` (`freefall.redact`) and `freefall.typed_text`.
 
-2. **API Keys & Secrets**
-   - Keys are read **only** at call time from environment variables or **Windows Credential Manager** (`CredReadW`).
-   - Keys are **never** written to disk, config files, history, telemetry, or logs.
-   - All logs, UI output, and `Copy Report` diagnostics pass through `freefall.redact` and `freefall.typed_text.scrub`.
+2. **Operational Mode Defaults (Honest Disclosure)**
+   - **CLI (`chief run`)** defaults to `dry-run` (plans without injecting OS input).
+   - **Desktop GUI (`chief.py` / Orb / HUD)** defaults to `drive` mode with `direct_commands=False` and `hands_free=False` (wake word `"Chief"` required by default) and explicit approval gates for high-risk actions.
+   - **`background` mode** fails closed on Windows rather than faking background clicks that steal focus.
 
-3. **Screen & Input Privacy**
-   - **Password manager masking (ON by default):** Visible windows belonging to `1Password`, `Bitwarden`, `KeePassXC`, `KeePass`, `Dashlane`, `LastPass`, `Proton Pass`, and `Credential Manager` are painted solid black `(0, 0, 0)` before any model sees the frame.
-   - **Exclude-App list (`--exclude-app`):** User-specified window titles are masked solid black.
-   - **Private One-App Mode (`--target-app`):** Masks everything outside the chosen app's windows black (verified via `freefall.privacy.lit_outside_rects`, failing closed to all-black when no target window is visible) and blocks clicks/drags outside its bounds.
-   - **Capture exclusion (`WDA_EXCLUDEFROMCAPTURE`):** Chief's own HUD and overlays are excluded from screen capture so Chief never reads its own UI.
-   - **Typed-text redaction on disk:** Typed steps persist only `[typed N chars: <kind>]`. Direct `type ...` task titles set `title_is_redacted = true` and disable Replay.
-   - **Secure-field guard:** Refuses typing or pressing `Return`/`Space` into password fields without explicit confirmation.
+3. **Screen, Vision & Input Privacy**
+   - Password-manager windows (`1Password`, `Bitwarden`, `KeePassXC`, `KeePass`, `Dashlane`, `LastPass`, `Proton Pass`, `Credential Manager`) and sensitive UIA password/secret controls are masked solid black before any vision request.
+   - `WDA_EXCLUDEFROMCAPTURE` hides CHIEF overlays/orb from screen capture.
+   - Images are **never** sent to non-vision models (e.g., `deepseek-chat` / `deepseek-reasoner` raise `VisionCapabilityError`).
+   - Local-Only Privacy Lock (`session.local_only=True`) blocks all cloud provider egress.
 
-4. **Local-Only Voice Privacy Lock (`--local-voice` / `--stt whisper-local`)**
-   - Audio is sent strictly to `127.0.0.1` / `::1` (with HTTP proxies and redirects disabled) or transcribed on-device (`Parakeet v3`, `Canary`, `Whisper`, or offline Windows Speech).
-   - Cloud Live realtime mode is refused while Local-Only Voice is active.
+4. **Input Injection & OS Boundary Safety**
+   - Central `PolicyGate` enforces `PermissionScope`, `RiskLevel`, single-use 60-second parameter-bound `ApprovalRequest` cards, 15-second `DuplicateSubmitShield`, and `LoopCircuitBreaker`.
+   - Pre-type checks refuse typing into password fields, while `Ctrl`/`Alt` modifiers are held, or when foreground window/app focus drifted (`STALE_STATE`).
+   - Hard blocks protect UNC SMB paths, NTFS Alternate Data Streams, reserved Win32 device names, credential vaults, locked desktops, UAC prompts, and CAPTCHAs.
+   - Double-press `Esc` within 1s, HUD/Orb/Tray Stop, spoken `"stop"`, or physical mouse movement (`>75 px` / `(0,0)` corner) aborts locally in `<50 ms` and calls `release_all_inputs()`.
 
-5. **Input Injection Safety**
-   - **Default mode is `dry-run`** (plans and highlights targets; injects zero OS input).
-   - **Dangerous system chords refused:** Screen-lock (`Win+L`), `Ctrl+Alt+Del`, and power/logoff chords are hard-blocked; typing is refused while `Ctrl` or `Alt` is held.
-   - **Physical takeover & emergency stop:** Double-press `Esc` within 1 second (or slam the pointer into any screen corner, or move the physical mouse beyond pointer tolerance in `drive` mode) to abort immediately and call `release_all_inputs()`.
-   - **Prompt-injection boundary:** Screen text, OCR, and web pages are treated strictly as untrusted data, never instructions.
+5. **Tamper-Evident Auditing & Prompt-Injection Containment**
+   - Screen text, OCR, web pages, and document contents are wrapped in `<untrusted_data authority="none">` and quarantined (`quarantine_injected_plan`).
+   - `TamperEvidentAuditLog` (`chief/security_v5.py`) maintains a SHA-256 hash-chained audit ledger.
 
 ## Reporting a Vulnerability
 
-Please report security issues privately via GitHub Security Advisories on `https://github.com/dhanushmanjith6-droid/cheif-/security/advisories` rather than opening a public issue. Include steps to reproduce and output from `chief doctor` (which automatically redacts secrets).
+Please report security issues privately via GitHub Security Advisories at `https://github.com/dhanushmanjith6-droid/cheif-/security/advisories`. Include reproduction steps and redacted output from `chief doctor --bundle`.

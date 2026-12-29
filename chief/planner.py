@@ -1207,3 +1207,50 @@ class ClosedLoopOrchestrator:
             summary=f"Executed {succeeded_count}/{len(graph.nodes)} step(s) ({verified_count} verified, {unverified_count} unverified).",
             elapsed_ms=elapsed,
         )
+
+    def replan_on_environment_change(
+        self,
+        graph: TaskGraph,
+        *,
+        failed_step_id: str,
+        reason: str,
+        recovery_nodes: list[TaskNode] | None = None,
+    ) -> dict[str, Any]:
+        """Dynamically insert safe recovery nodes after `failed_step_id` without losing completed verified steps (Phase 7)."""
+        self.registry.context.perception.invalidate_cache()
+        obs = self.registry.context.perception.observe(include_screenshot=False, include_uia=True, run_ocr="never")
+        preserved = [n.step_id for n in graph.nodes if n.status in ("verified", "attempted_unverified")]
+        added: list[str] = []
+        with self._rev_lock:
+            if recovery_nodes:
+                insert_at = next((i + 1 for i, n in enumerate(graph.nodes) if n.step_id == failed_step_id), len(graph.nodes))
+                for offset, rn in enumerate(recovery_nodes):
+                    if rn.step_id in {x.step_id for x in graph.nodes}:
+                        rn.step_id = f"{rn.step_id}_r{graph.version + 1}"
+                    graph.nodes.insert(insert_at + offset, rn)
+                    added.append(rn.step_id)
+            graph.version += 1
+        return {
+            "plan_version": graph.version,
+            "reason": str(reason)[:160],
+            "active_window": obs.window.title,
+            "preserved_completed_steps": preserved,
+            "added_recovery_steps": added,
+        }
+
+    def run_independent_readonly_batch(self, nodes: list[TaskNode], *, mode: str = "drive") -> dict[str, ActionResult]:
+        """Concurrently run strictly read-only (`mutating=False`) independent steps; refuses mutating ops (Phase 7)."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        for n in nodes:
+            spec = self.registry.get(n.tool_name)
+            if spec is None or spec.mutating:
+                raise ValueError(f"Refused parallel execution of mutating or unknown tool '{n.tool_name}'.")
+        results: dict[str, ActionResult] = {}
+        if not nodes:
+            return results
+        with ThreadPoolExecutor(max_workers=min(4, len(nodes))) as pool:
+            futs = {n.step_id: pool.submit(self.registry.invoke, n.tool_name, n.parameters, mode=mode) for n in nodes}
+            for sid, fut in futs.items():
+                results[sid] = fut.result()
+        return results

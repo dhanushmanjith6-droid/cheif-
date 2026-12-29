@@ -141,6 +141,12 @@ def render_overlay_frame(
                 draw.line((cx, cy, cx + dx * arm, cy), fill=col, width=3)
                 draw.line((cx, cy, cx, cy + dy * arm), fill=col, width=3)
 
+        elif sh.kind == "highlight":
+            bx1, bx2 = sorted((x1, x2))
+            by1, by2 = sorted((y1, y2))
+            fill_rgba = _hex_to_rgba(sh.resolved_color, 46)
+            draw.rounded_rectangle((bx1, by1, bx2, by2), radius=8, fill=fill_rgba, outline=col, width=2)
+
         elif sh.kind == "circle":
             cx = (x1 + x2) // 2
             cy = (y1 + y2) // 2
@@ -302,6 +308,14 @@ class DesktopOverlayManager:
 
         self.set_shapes(shapes, mode="teach")
         return shapes
+
+    def explain_control_before_acting(self, label: str, bounds: tuple[int, int, int, int], *, reason: str = "") -> OverlayShape:
+        """Highlight and emit a guided explanation bubble before interacting with a control (Phase 6)."""
+        caption = f"{label}: {reason}".strip(": ") if reason else label
+        sh = OverlayShape(kind="highlight", bounds=bounds, label=caption, mode="teach", ttl_s=4.5)
+        self.add_shape(sh)
+        self.session_mgr.bus.publish("guided_explanation", {"label": redact_secrets(label)[:80], "reason": redact_secrets(reason)[:160], "bounds": list(bounds)})
+        return sh
 
     def _on_pointer_ownership(self, _topic: str, data: dict[str, Any]) -> None:
         if not self.enabled:
