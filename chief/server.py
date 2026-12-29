@@ -91,35 +91,16 @@ _RUN_NAME = "ChiefAssistant"
 
 
 def is_autostart_enabled() -> bool:
-    if os.name != "nt":
-        return False
-    try:
-        import winreg
+    from .always_on import WindowsStartupManager
 
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as k:
-            val, _ = winreg.QueryValueEx(k, _RUN_NAME)
-            return bool(str(val).strip())
-    except Exception:
-        return False
+    return WindowsStartupManager().is_registry_enabled()
 
 
-def set_autostart(enabled: bool, repo_root: Path | None = None) -> bool:
-    if os.name != "nt":
-        return False
-    import winreg
+def set_autostart(enabled: bool, repo_root: Path | None = None, *, start_minimized: bool = True) -> bool:
+    from .always_on import WindowsStartupManager
 
-    root = repo_root or Path(__file__).resolve().parent.parent
-    vbs = root / "start_chief.vbs"
-    cmd = f'wscript.exe "{vbs}"'
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
-        if enabled:
-            winreg.SetValueEx(k, _RUN_NAME, 0, winreg.REG_SZ, cmd)
-        else:
-            try:
-                winreg.DeleteValue(k, _RUN_NAME)
-            except FileNotFoundError:
-                pass
-    return is_autostart_enabled()
+    res = WindowsStartupManager(repo_root=repo_root).set_enabled(bool(enabled), start_minimized=start_minimized)
+    return bool(res.get("enabled"))
 
 
 # ---------------------------------------------------------------------------

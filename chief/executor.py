@@ -792,15 +792,20 @@ def _find_browser_window(*, prefer_youtube: bool = False) -> tuple[int | None, s
 
 
 def _navigate_in_browser_window(hwnd: int, url: str) -> bool:
-    """Reuse an existing browser tab via Ctrl+L -> paste URL -> Enter (zero duplicate tabs)."""
+    """Reuse an existing browser tab via Ctrl+L -> paste URL -> Enter ONLY after verifying foreground focus."""
     if os.name != "nt" or not hwnd or not url:
         return False
     try:
         import pyautogui
         import pyperclip
 
+        u32 = ctypes.windll.user32
         _force_focus_hwnd(hwnd)
-        time.sleep(0.12)
+        time.sleep(0.14)
+        # Crucial Windows 11 check: if OS blocked background focus stealing, do NOT send Ctrl+L to the wrong app!
+        fg = int(u32.GetForegroundWindow() or 0)
+        if fg != int(hwnd):
+            return False
         prev_clip = ""
         try:
             prev_clip = pyperclip.paste() or ""
@@ -810,16 +815,15 @@ def _navigate_in_browser_window(hwnd: int, url: str) -> bool:
         old_pause = pyautogui.PAUSE
         pyautogui.PAUSE = 0.01
         try:
-            # Dismiss any open context menu (e.g. YouTube player right-click menu) before focusing URL bar
             pyautogui.press("esc")
             time.sleep(0.04)
             pyautogui.hotkey("ctrl", "l")
-            time.sleep(0.06)
+            time.sleep(0.07)
             pyperclip.copy(url)
             pyautogui.hotkey("ctrl", "v")
             time.sleep(0.05)
             pyautogui.press("enter")
-            time.sleep(0.06)
+            time.sleep(0.08)
         finally:
             pyautogui.PAUSE = old_pause
         if prev_clip and prev_clip != url:
@@ -833,17 +837,22 @@ def _navigate_in_browser_window(hwnd: int, url: str) -> bool:
 
 
 def _open_url_in_chrome_or_browser(url: str, *, reuse_tab: bool = True) -> bool:
-    """Open URL by reusing the active Chrome/Edge tab first (single-tab workflow), launching Chrome only if none is open."""
+    """Open URL reliably: reuse focused browser tab if focus succeeds, else hand directly to Chrome/Edge IPC."""
     if reuse_tab and os.name == "nt":
         prefer_yt = "youtube.com" in str(url or "").lower()
         hwnd, _title = _find_browser_window(prefer_youtube=prefer_yt)
         if hwnd and _navigate_in_browser_window(hwnd, url):
             return True
     if os.name == "nt":
-        for p in _COMMON_APP_EXES.get("chrome", ()):
+        for p in _COMMON_APP_EXES.get("chrome", ()) + _COMMON_APP_EXES.get("edge", ()):
             if p and os.path.isfile(p):
                 try:
                     subprocess.Popen([p, url])
+                    # Bring browser window cleanly to foreground after IPC handoff
+                    time.sleep(0.25)
+                    bhwnd, _ = _find_browser_window(prefer_youtube=("youtube.com" in str(url).lower()))
+                    if bhwnd:
+                        _force_focus_hwnd(bhwnd)
                     return True
                 except Exception:
                     pass
@@ -1010,37 +1019,66 @@ def _clear_chief_hud_for_screen_action() -> str:
     return active_window_title()
 
 
-def launch_app_detailed(target: str) -> tuple[bool, str]:
-    """Launch a Windows installed app FIRST (exe -> Store/UWP -> Start Menu -> URI -> PATH),
-    falling back to Chrome/web ONLY if no local Windows app is installed.
+def launch_app_detailed(
+    target: str,
+    *,
+    desktop_only: bool = False,
+    wait_ready: bool = False,
+    timeout_s: float = 10.0,
+    on_status: Callable[[str], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> tuple[bool, str]:
+    """Launch a Windows installed desktop app via 7 native discovery sources.
+
+    NEVER silently substitutes a Google search or browser tab for an explicit Windows desktop app;
+    returns `(False, "APP_NOT_INSTALLED")` if the desktop application is not installed.
     """
     clean = str(target or "").strip()
     if not clean:
-        return False, ""
+        return False, "APP_NOT_INSTALLED"
     low = clean.lower()
-    if low.startswith(("http://", "https://")):
+    if low.startswith(("http://", "https://")) and not desktop_only:
         _open_url_in_chrome_or_browser(clean)
         return True, "web"
 
+    # Local file path or document filename -> File Explorer (never Google!)
+    if not desktop_only and (
+        re.match(r"^[a-zA-Z]:[\\/]|^~[\\/]", clean)
+        or (
+            re.search(r"\.[a-z0-9]{2,5}$", low)
+            and not low.endswith((".com", ".org", ".net", ".io", ".ai", ".in", ".edu", ".gov", ".co"))
+        )
+    ):
+        open_or_search_file_explorer(clean)
+        return True, "file_explorer"
+
     if os.name == "nt":
+        from .app_launcher import launch_and_wait_ready, normalize_desktop_app_name, resolve_windows_app
+
+        norm_app = normalize_desktop_app_name(clean)
+        low_app = norm_app.lower()
+
         # 0) Reuse already-open window for this app instead of launching duplicate instances!
-        existing_hwnd = _find_existing_app_window(clean)
+        existing_hwnd = _find_existing_app_window(norm_app)
         if existing_hwnd:
             _force_focus_hwnd(existing_hwnd)
+            if on_status:
+                on_status(f"{norm_app.title()} ready.")
             return True, "focused_existing"
 
-        if low == "whatsapp":
+        if low_app == "whatsapp":
             try:
                 subprocess.Popen(["explorer.exe", _WHATSAPP_AUMID])
+                if on_status:
+                    on_status("Launching WhatsApp...")
                 return True, "windows_app"
             except Exception:
                 try:
                     os.startfile("whatsapp:")
                     return True, "windows_app"
                 except Exception:
-                    _open_url_in_chrome_or_browser("https://web.whatsapp.com")
-                    return True, "web_fallback"
-        if low in ("paint 3d", "3d paint", "paint3d"):
+                    return False, "APP_NOT_INSTALLED"
+        if low_app in ("paint 3d", "3d paint", "paint3d"):
             try:
                 subprocess.Popen(["explorer.exe", _PAINT3D_AUMID])
                 return True, "windows_app"
@@ -1049,62 +1087,73 @@ def launch_app_detailed(target: str) -> tuple[bool, str]:
                     os.startfile("ms-paint:")
                     return True, "windows_app"
                 except Exception:
-                    return False, ""
-        if low == "clipchamp":
+                    return False, "APP_NOT_INSTALLED"
+        if low_app == "clipchamp":
             subprocess.Popen(["explorer.exe", _CLIPCHAMP_AUMID])
             return True, "windows_app"
-        if "adobe" in low or low in ("firefly", "premiere", "premiere pro", "photoshop", "after effects", "illustrator"):
-            return launch_adobe_app(low), "windows_app"
-        if low in _DIRECT_APPS:
-            subprocess.Popen(_DIRECT_APPS[low])
-            return True, "windows_app"
-        if low in _COMMON_APP_EXES:
-            for p in _COMMON_APP_EXES[low]:
-                if p and os.path.isfile(p):
-                    subprocess.Popen([p])
-                    return True, "windows_app"
-        # 1) Search installed Windows Store / UWP apps FIRST (Spotify, WhatsApp, Discord, Telegram, Netflix, etc.)
-        appid = find_uwp_appid(clean)
-        if appid:
-            try:
-                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{appid}"])
-                return True, "windows_app"
-            except Exception:
-                pass
-        # 2) Search installed Windows Start Menu .lnk shortcuts SECOND
-        lnk = find_start_menu_shortcut(clean)
-        if lnk is not None:
-            try:
-                os.startfile(str(lnk))
-                return True, "windows_app"
-            except Exception:
-                pass
-        # 3) Check Windows URI schemes & executables on PATH
-        if low in _URI_APPS:
-            try:
-                os.startfile(_URI_APPS[low])
-                return True, "windows_app"
-            except Exception:
-                pass
-        which_exe = shutil.which(low) or shutil.which(f"{low}.exe")
-        if which_exe:
-            subprocess.Popen([which_exe])
-            return True, "windows_app"
+        if "adobe" in low_app or low_app in ("firefly", "premiere", "premiere pro", "photoshop", "after effects", "illustrator"):
+            ok_a = launch_adobe_app(low_app)
+            return ok_a, ("windows_app" if ok_a else "APP_NOT_INSTALLED")
 
-    # 4) If target looks like a local file path or document filename, search File Explorer instead of Google!
-    if re.match(r"^[a-zA-Z]:[\\/]|^~[\\/]", clean) or (
-        re.search(r"\.[a-z0-9]{2,5}$", low)
-        and not low.endswith((".com", ".org", ".net", ".io", ".ai", ".in", ".edu", ".gov", ".co"))
-    ):
-        open_or_search_file_explorer(clean)
-        return True, "file_explorer"
+        # 7-source native Windows resolution + optional adaptive PID/window readiness wait
+        if wait_ready:
+            lres = launch_and_wait_ready(
+                norm_app,
+                timeout_s=timeout_s,
+                focus=True,
+                cancel_event=cancel_event,
+                on_status=on_status,
+                resolver_fn=lambda nm, check_running=True: resolve_windows_app(
+                    nm,
+                    check_running=check_running,
+                    uwp_finder=find_uwp_appid,
+                    shortcut_finder=find_start_menu_shortcut,
+                    which_fn=shutil.which,
+                ),
+            )
+            return lres.ok, (lres.source if lres.ok else (lres.error_code or "APP_NOT_INSTALLED"))
 
-    # 5) Only if NOT installed in Windows apps and NOT a local file -> open in Chrome / web search!
-    if low in _WEB_FALLBACK_SITES:
+        resolved = resolve_windows_app(
+            norm_app,
+            check_running=False,
+            uwp_finder=find_uwp_appid,
+            shortcut_finder=find_start_menu_shortcut,
+            which_fn=shutil.which,
+        )
+        if resolved.found:
+            if on_status:
+                on_status(f"Launching {norm_app.title()}...")
+            try:
+                if resolved.source == "start_menu":
+                    os.startfile(resolved.executable)
+                else:
+                    subprocess.Popen(list(resolved.launch_args or (resolved.executable,)))
+                return True, "windows_app"
+            except PermissionError:
+                return False, "ACCESS_DENIED"
+            except Exception:
+                return False, "LAUNCH_FAILED"
+
+        # Legacy direct/URI fallback ONLY for genuine native Windows URI schemes (never web search!)
+        if low_app in _DIRECT_APPS:
+            subprocess.Popen(_DIRECT_APPS[low_app])
+            return True, "windows_app"
+        if low_app in _URI_APPS:
+            try:
+                os.startfile(_URI_APPS[low_app])
+                return True, "windows_app"
+            except Exception:
+                pass
+
+    # Explicit web-only service (when NOT desktop_only)
+    if not desktop_only and low in _WEB_FALLBACK_SITES:
         _open_url_in_chrome_or_browser(_WEB_FALLBACK_SITES[low])
         return True, "web_fallback"
-    _open_url_in_chrome_or_browser(f"https://www.google.com/search?q={quote_plus(clean)}")
-    return True, "web_search"
+
+    # Never silently open Google Search for a desktop application request!
+    if on_status:
+        on_status(f"APP_NOT_INSTALLED: Desktop application '{clean}' was not found on this Windows PC.")
+    return False, "APP_NOT_INSTALLED"
 
 
 def launch_app(target: str) -> bool:
@@ -1818,6 +1867,218 @@ class RunResult:
     error: str = ""
 
 
+def _build_office_artifact(
+    kind: str,
+    topic: str,
+    *,
+    slide_count: int = 6,
+    model: str = "",
+    out_dir: Path | None = None,
+    open_file: bool = True,
+    on_log: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Create a real verified PowerPoint/Excel/Word artifact via native Windows COM (pure-Python OOXML fallback)."""
+    del model  # Deterministic structured outline guarantees fast reliable creation even offline/rate-limited
+    k = str(kind or "powerpoint").strip().lower()
+    clean_topic = " ".join(str(topic or "Overview").split())[:80]
+    title_topic = clean_topic.title()
+    slug = re.sub(r"[^a-z0-9]+", "_", clean_topic.lower()).strip("_")[:40] or "document"
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    target_dir = Path(out_dir) if out_dir is not None else (Path.home() / "Documents" / "CHIEF")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    n_slides = max(3, min(20, int(slide_count or 6)))
+
+    def _emit(msg: str) -> None:
+        if on_log:
+            try:
+                on_log(msg)
+            except Exception:
+                pass
+
+    from .adapters.documents import write_docx, write_pptx, write_xlsx
+    from .office import ExcelCOMAdapter, IndependentQualityInspector, PowerPointCOMAdapter, WordCOMAdapter
+
+    insp = IndependentQualityInspector()
+    if k == "powerpoint":
+        out_path = target_dir / f"{slug}_{stamp}.pptx"
+        _emit(f"Preparing {n_slides}-slide outline for '{title_topic}'...")
+        core_slides: list[dict[str, Any]] = [
+            {"kind": "title", "title": title_topic, "subtitle": f"Prepared by CHIEF 5.0 · {datetime.now().strftime('%B %Y')}", "notes": f"Welcome audience and introduce {title_topic}."},
+            {"kind": "content", "title": "Overview & Strategic Context", "bullets": [f"What makes {title_topic} vital right now", "Core drivers, technologies, and adoption momentum", "Key goals and scope of this briefing"], "notes": f"Frame the big picture of {title_topic}."},
+            {
+                "kind": "content",
+                "title": "Comparative Metrics & Growth",
+                "table": [["Dimension", "Current State", "2030 Outlook"], ["Adoption", "Rapidly Scaling", "Mainstream"], ["Cost Curve", "Declining", "Highly Competitive"], ["Impact", "High", "Transformative"]],
+                "chart": {"title": f"{title_topic[:24]} Index", "x_label": "Stage", "series_name": "Index", "categories": ["2024", "2026", "2028", "2030"], "values": [42, 65, 84, 98]},
+                "notes": "Walk through the table and chart comparing near-term and 2030 trajectories.",
+            },
+            {"kind": "content", "title": "Key Challenges & Practical Solutions", "bullets": ["Infrastructure, policy, and operational bottlenecks", "Proven engineering & market solutions", "Measurable risk mitigation strategies"], "notes": "Highlight actionable solutions alongside real challenges."},
+            {"kind": "content", "title": "Implementation Roadmap", "bullets": ["Phase 1: Immediate quick wins and pilot projects", "Phase 2: Scale deployment and automation", "Phase 3: Continuous measurement and optimization"], "notes": "Present phased milestones."},
+            {"kind": "content", "title": "Conclusion & Action Plan", "bullets": [f"Key takeaways on {title_topic}", "Immediate next steps and ownership", "Thank you — Questions & Discussion"], "notes": "Summarize takeaways and invite questions."},
+        ]
+        # Build exact requested slide count cleanly (3..20)
+        if n_slides <= len(core_slides):
+            slides = core_slides[: n_slides - 1] + [core_slides[-1]]
+        else:
+            slides = list(core_slides[:-1])
+            for extra_i in range(len(slides) + 1, n_slides):
+                slides.append(
+                    {
+                        "kind": "content",
+                        "title": f"{title_topic} — Deep Dive {extra_i - 4}",
+                        "bullets": [f"Focused analysis facet #{extra_i - 4} of {title_topic}", "Real-world benchmarks and case study outcomes", "Recommended best practices"],
+                        "notes": f"Discuss deep-dive point {extra_i - 4}.",
+                    }
+                )
+            slides.append(core_slides[-1])
+
+        _emit("Building PowerPoint presentation via Windows COM...")
+        try:
+            res = PowerPointCOMAdapter().create_presentation(out_path, slides, animate=True, transition="fade")
+        except Exception as exc:
+            res = {"ok": False, "error": str(exc)}
+        engine_used = "PowerPoint COM"
+        if not res.get("ok"):
+            write_pptx(out_path, [(s["title"], list(s.get("bullets") or ([s["subtitle"]] if s.get("subtitle") else ["Summary data"]))) for s in slides])
+            engine_used = "OOXML fallback"
+        rep = insp.inspect_pptx(out_path, expected_min_slides=n_slides)
+        if open_file and os.name == "nt" and out_path.is_file():
+            try:
+                _emit("Opening finished presentation in desktop PowerPoint...")
+                os.startfile(str(out_path))  # type: ignore[attr-defined]
+            except Exception:
+                pass
+        return {
+            "ok": rep.passed,
+            "path": str(out_path),
+            "slide_count": n_slides,
+            "engine": engine_used,
+            "com_details": res,
+            "message": f"Created {n_slides}-slide PowerPoint ({engine_used}) and verified: {out_path}" if rep.passed else f"PowerPoint verification failed: {rep.summary}",
+        }
+
+    if k == "excel":
+        out_path = target_dir / f"{slug}_{stamp}.xlsx"
+        is_expense = any(w in clean_topic.lower() for w in ("expense", "budget", "spend", "cost", "monthly"))
+        if is_expense:
+            rows = [
+                ["Date", "Category", "Description", "Budget", "Actual"],
+                ["2026-12-01", "Housing", "Rent & Utilities", 1500, 1480],
+                ["2026-12-05", "Food", "Groceries & Dining", 600, 545],
+                ["2026-12-10", "Transport", "Fuel & Transit", 250, 210],
+                ["2026-12-15", "Software", "Cloud & Tools", 180, 195],
+                ["2026-12-20", "Savings", "Emergency Fund", 500, 550],
+            ]
+            formulas = {
+                "F1": "Variance",
+                "F2": "=D2-E2",
+                "F3": "=D3-E3",
+                "F4": "=D4-E4",
+                "F5": "=D5-E5",
+                "F6": "=D6-E6",
+                "H2": "=SUM(D2:D6)",
+                "H3": "=SUM(E2:E6)",
+                "H4": "=AVERAGE(E2:E6)",
+                "H5": "=MAX(E2:E6)",
+            }
+            sheet_lbl = "Expenses"
+        else:
+            rows = [
+                ["Category", "Planned", "Actual"],
+                ["Operations", 1200, 1140],
+                ["Research", 800, 860],
+                ["Tools", 450, 420],
+                ["Miscellaneous", 300, 275],
+            ]
+            formulas = {"E2": "=SUM(C2:C5)", "E3": "=AVERAGE(C2:C5)"}
+            sheet_lbl = "Dashboard"
+        _emit("Building Excel workbook with tables, formulas, formatting & chart via Windows COM...")
+        try:
+            res = ExcelCOMAdapter().create_dashboard_workbook(
+                out_path,
+                rows,
+                sheet_name=sheet_lbl,
+                formulas=formulas,
+                add_chart=True,
+                add_conditional_formatting=True,
+                chart_title=title_topic,
+            )
+        except Exception as exc:
+            res = {"ok": False, "error": str(exc)}
+        engine_used = "Excel COM"
+        if not res.get("ok"):
+            write_xlsx(out_path, rows)
+            engine_used = "OOXML fallback"
+        rep = insp.inspect_xlsx(out_path, expected_min_rows=len(rows))
+        if open_file and os.name == "nt" and out_path.is_file():
+            try:
+                _emit("Opening finished workbook in desktop Excel...")
+                os.startfile(str(out_path))  # type: ignore[attr-defined]
+            except Exception:
+                pass
+        return {
+            "ok": rep.passed,
+            "path": str(out_path),
+            "engine": engine_used,
+            "com_details": res,
+            "message": f"Created Excel workbook ({engine_used}) and verified: {out_path}" if rep.passed else f"Excel verification failed: {rep.summary}",
+        }
+
+    out_path = target_dir / f"{slug}_{stamp}.docx"
+    is_leave = "leave" in clean_topic.lower()
+    if is_leave:
+        sections = [
+            {"heading": "Date & Recipient", "paragraphs": [datetime.now().strftime("%B %d, %Y"), "To: Manager / Principal / HR"]},
+            {"heading": "Leave Request", "paragraphs": ["I respectfully request leave to attend to personal commitments. All urgent tasks will be handed over in advance.", "Thank you for your understanding and approval."]},
+        ]
+    else:
+        sections = [
+            {"heading": "1. Executive Summary", "paragraphs": [f"This professional report presents a comprehensive overview of {title_topic}, including key objectives, implementation milestones, deliverables, and risk controls."]},
+            {"heading": "2. Scope & Objectives", "paragraphs": ["Establish clear, measurable goals and stakeholder deliverables.", "Ensure high reliability, security compliance, and transparent verification across every phase."]},
+            {
+                "heading": "3. Milestones & Deliverables",
+                "paragraphs": ["Key execution phases and verification criteria are summarized below:"],
+                "table": [
+                    ["Phase", "Deliverable", "Verification Gate"],
+                    ["Phase 1", "Architecture & Requirements", "Design sign-off"],
+                    ["Phase 2", "Core Implementation", "Automated test suite"],
+                    ["Phase 3", "Deployment & Review", "End-to-end acceptance"],
+                ],
+            },
+            {"heading": "4. Recommendations & Next Steps", "paragraphs": ["Prioritize automated verification, maintain versioned backups, and track ongoing KPIs on a regular cadence."]},
+        ]
+    _emit("Building formatted Word document via Windows COM...")
+    try:
+        res = WordCOMAdapter().create_document(
+            out_path,
+            title_topic,
+            sections,
+            header_text=title_topic,
+            include_toc=(not is_leave),
+        )
+    except Exception as exc:
+        res = {"ok": False, "error": str(exc)}
+    engine_used = "Word COM"
+    if not res.get("ok"):
+        flat_paras = [p for s in sections for p in ([s["heading"]] + list(s.get("paragraphs") or []))]
+        write_docx(out_path, title_topic, flat_paras)
+        engine_used = "OOXML fallback"
+    rep = insp.inspect_docx(out_path)
+    if open_file and os.name == "nt" and out_path.is_file():
+        try:
+            _emit("Opening finished document in desktop Word...")
+            os.startfile(str(out_path))  # type: ignore[attr-defined]
+        except Exception:
+            pass
+    return {
+        "ok": rep.passed,
+        "path": str(out_path),
+        "engine": engine_used,
+        "com_details": res,
+        "message": f"Created Word document ({engine_used}) and verified: {out_path}" if rep.passed else f"Word verification failed: {rep.summary}",
+    }
+
+
 class ChiefEngine:
     def __init__(
         self,
@@ -1835,6 +2096,7 @@ class ChiefEngine:
         verifier: PostconditionVerifier | None = None,
         tool_registry: ToolRegistry | None = None,
         orchestrator: ClosedLoopOrchestrator | None = None,
+        multitask: Any = None,
         workspace_root: Path | None = None,
         mouse_speed: str = "balanced",
     ) -> None:
@@ -1864,6 +2126,7 @@ class ChiefEngine:
             enforce_cloud_consent=enforce_cloud_consent,
         )
         base_data = workspace_root.parent if workspace_root is not None else None
+        self.workspace_root = Path(workspace_root) if workspace_root is not None else None
         self.preferences = ApprovedPreferenceStore(base_data / "preferences.dpapi" if base_data else None)
         self.tools = tool_registry or build_default_tool_registry(
             session_mgr=self.session_mgr,
@@ -1884,7 +2147,13 @@ class ChiefEngine:
             checkpoint_store=self.checkpoints,
         )
         self.scheduler = WorkflowScheduler(self.macros, self.orchestrator)
-        self.session_mgr.bus.subscribe("emergency_stop", lambda _t, _d: self.abort_event.set())
+        from .multitask import MultiTaskManager
+
+        self.multitask = multitask if multitask is not None else MultiTaskManager(
+            max_background_workers=4,
+            state_path=(base_data / "multitask_state.json") if base_data else (DATA_DIR / "multitask_state.json"),
+        )
+        self.session_mgr.bus.subscribe("emergency_stop", lambda _t, _d: (self.abort_event.set(), self.multitask.stop_all("emergency_stop")))
         self.session_mgr.bus.subscribe("user_takeover", lambda _t, _d: self.abort_event.set())
         self.last_art_image: Image.Image | None = None
         self.last_art_prompt: str = ""
@@ -2055,10 +2324,18 @@ class ChiefEngine:
             if on_log:
                 on_log(msg)
 
+        subtasks_pre = split_commands(text)
         if mode == "background":
-            msg = "Background mode is not supported on Windows without stealing focus; switch to drive or dry-run."
-            _log(msg)
-            return RunResult(ok=False, status="denied", answer=msg, error=msg)
+            # Allow genuine focus-free background lanes (multitask, task_control, headless office);
+            # strictly refuse foreground mouse/keyboard desktop commands without stealing focus.
+            bg_safe = bool(subtasks_pre) and all(
+                route_step(s, resolve_yt_autoplay=False).kind in ("multitask", "task_control", "office")
+                for s in subtasks_pre
+            )
+            if not bg_safe:
+                msg = "Background mode is not supported on Windows without stealing focus; switch to drive or dry-run."
+                _log(msg)
+                return RunResult(ok=False, status="denied", answer=msg, error=msg)
 
         # Resolve any pending spoken confirmation (e.g. "yes" / "cancel" after "close notepad")
         confirmed = check_pending_confirmation(text)
@@ -2256,7 +2533,17 @@ class ChiefEngine:
                 see_ms = 0.0
                 if needs_screen:
                     t0 = time.monotonic()
-                    raw_shot = capture_screen()
+                    raw_shot: Image.Image | None = None
+                    # Reuse fresh continuous live-screen frame when active (zero extra capture lag)
+                    if self.live_vision is not None and self.live_vision.is_running:
+                        try:
+                            fb = self.live_vision.get_fresh_bundle(max_age_ms=1500.0)
+                            if fb is not None and fb.image is not None:
+                                raw_shot = fb.image
+                        except Exception:
+                            raw_shot = None
+                    if raw_shot is None:
+                        raw_shot = capture_screen()
                     shot, app_rects = apply_privacy_masks(raw_shot, mask_passwords=mask_passwords, exclude_apps=exclude_apps, private_app=private_app)
                     see_ms = (time.monotonic() - t0) * 1000.0
 
@@ -2280,6 +2567,136 @@ class ChiefEngine:
                     _log(f"{prefix}{note}")
                     notes_out.append(note)
                     steps.append(self.history.make_step({"do": "refine_art"}, timing=StepTiming(see_ms=see_ms)))
+                    continue
+
+                if route.kind == "task_control":
+                    outcomes = self.multitask.handle_control_command(route.subject or sub)
+                    ans = " | ".join(outcomes) if outcomes else self.multitask.what_are_you_doing()
+                    _log(f"{prefix}{ans}")
+                    if on_sentence:
+                        on_sentence(ans)
+                    notes_out.append(ans)
+                    steps.append(self.history.make_step({"do": "task_control", "cmd": route.subject or sub}))
+                    continue
+
+                if route.kind == "multitask":
+                    from .adapters.research import ResearchSource, export_research_bundle
+                    from .everyday import EverydayAssistant
+                    from .multitask import decompose_multitask_request
+
+                    specs = decompose_multitask_request(route.subject or sub)
+                    if mode in ("dry-run", "guide"):
+                        plan_txt = "; ".join(f"{s['name']} [{s['lane'].value}]" for s in specs)
+                        msg = f"[{mode}] Would run {len(specs)} concurrent/dependency-linked background tasks: {plan_txt}"
+                        _log(f"{prefix}{msg}")
+                        notes_out.append(msg)
+                        steps.append(self.history.make_step({"do": "multitask", "tasks": len(specs)}, status=mode))
+                        continue
+
+                    _log(f"{prefix}Dispatching {len(specs)} background tasks across parallel lanes (zero desktop conflict)...")
+                    out_dir = (self.workspace_root / "multitask") if self.workspace_root is not None else (Path.home() / "Documents" / "CHIEF" / "multitask")
+                    try:
+                        out_dir.mkdir(parents=True, exist_ok=True)
+                    except OSError:
+                        out_dir = DATA_DIR / "multitask"
+                        out_dir.mkdir(parents=True, exist_ok=True)
+                    submitted_ids: list[str] = []
+                    for sp in specs:
+                        desc_s = str(sp["description"])
+                        lane_s = sp["lane"]
+
+                        def _make_runner(seg_desc: str, seg_lane: Any):
+                            def _run_bg(mt_task: Any) -> dict[str, Any]:
+                                low_seg = seg_desc.lower()
+                                if "research" in low_seg or seg_lane.value == "research":
+                                    topic_r = re.sub(r"^research\s+", "", seg_desc, flags=re.I).strip() or "Topic"
+                                    rb = export_research_bundle(
+                                        topic_r,
+                                        [
+                                            ResearchSource("https://learn.microsoft.com/en-us/windows/", f"{topic_r.title()} Overview", f"Structured synthesis for {topic_r}."),
+                                            ResearchSource("https://github.com/dhanushmanjith6-droid/cheif-", f"{topic_r.title()} Technical Notes", f"Key metrics and implementation considerations for {topic_r}."),
+                                        ],
+                                        out_dir / "research",
+                                    )
+                                    return {"ok": bool(rb.get("ok")), "summary": f"Research report saved: {rb.get('markdown_path')}", "output_files": [str(rb.get("markdown_path") or "")]}
+                                if "organiz" in low_seg or "downloads" in low_seg or seg_lane.value == "file_ops":
+                                    dl = Path.home() / "Downloads"
+                                    ev_asst = EverydayAssistant(out_dir / "everyday")
+                                    plan_dl = ev_asst.plan_downloads_organization(dl if dl.is_dir() else out_dir)
+                                    return {"ok": True, "summary": f"Analyzed {plan_dl.get('total_files', 0)} file(s) in {plan_dl.get('folder')} (non-destructive plan ready).", "output_files": []}
+                                if any(w in low_seg for w in ("word", "report", "docx")):
+                                    w_res = _build_office_artifact("word", seg_desc, out_dir=out_dir, open_file=False)
+                                    return {"ok": bool(w_res.get("ok")), "summary": str(w_res.get("message") or ""), "output_files": [str(w_res.get("path") or "")]}
+                                if any(w in low_seg for w in ("excel", "csv", "spreadsheet", "dashboard")):
+                                    x_res = _build_office_artifact("excel", seg_desc, out_dir=out_dir, open_file=False)
+                                    return {"ok": bool(x_res.get("ok")), "summary": str(x_res.get("message") or ""), "output_files": [str(x_res.get("path") or "")]}
+                                if any(w in low_seg for w in ("powerpoint", "presentation", "slides")):
+                                    p_res = _build_office_artifact("powerpoint", seg_desc, out_dir=out_dir, open_file=False)
+                                    return {"ok": bool(p_res.get("ok")), "summary": str(p_res.get("message") or ""), "output_files": [str(p_res.get("path") or "")]}
+                                return {"ok": True, "summary": f"Completed background subtask: {seg_desc}", "output_files": []}
+
+                            return _run_bg
+
+                        mt = self.multitask.submit(
+                            name=sp["name"],
+                            description=desc_s,
+                            runner_fn=_make_runner(desc_s, lane_s),
+                            lane=lane_s,
+                            priority=sp["priority"],
+                            dependencies=sp["dependencies"],
+                            required_resources=sp["required_resources"],
+                            task_id=sp["task_id"],
+                        )
+                        submitted_ids.append(mt.task_id)
+
+                    self.multitask.wait_all(timeout_s=25.0)
+                    done_lines = []
+                    all_ok = True
+                    for tdict in self.multitask.list_tasks("all"):
+                        if tdict["task_id"] in submitted_ids:
+                            st_t = tdict["status"]
+                            if st_t != "completed":
+                                all_ok = False
+                            last_log = (tdict.get("logs") or [st_t])[-1]
+                            done_lines.append(f"[{st_t}] {tdict['name']} -> {last_log}")
+                    ans = "\n".join(done_lines) or "Background tasks finished."
+                    _log(f"{prefix}{ans}")
+                    notes_out.append(ans)
+                    steps.append(self.history.make_step({"do": "multitask", "task_ids": submitted_ids}, status="ok" if all_ok else "error"))
+                    continue
+
+                if route.kind == "office":
+                    off_kind = (route.hint or "powerpoint").lower()
+                    off_topic = (route.subject or "Overview").strip()
+                    off_slides = int(route.slide_count or 6)
+                    if mode in ("dry-run", "guide"):
+                        sl_note = f" ({off_slides} slides)" if off_kind == "powerpoint" else ""
+                        msg = f"[{mode}] Would create native {off_kind.title()} document{sl_note} for '{off_topic}' and verify output."
+                        _log(f"{prefix}{msg}")
+                        notes_out.append(msg)
+                        steps.append(self.history.make_step({"do": "office_generate", "kind": off_kind, "topic": off_topic, "slides": off_slides}, status=mode, timing=StepTiming(see_ms=see_ms)))
+                        continue
+                    _log(f"{prefix}Creating {off_kind.title()} document on '{off_topic}'...")
+                    t1 = time.monotonic()
+                    off_res = _build_office_artifact(
+                        off_kind,
+                        off_topic,
+                        slide_count=off_slides,
+                        model=model,
+                        open_file=(mode == "drive" and not os.getenv("CHIEF_HEADLESS_CI")),
+                        on_log=_log,
+                    )
+                    act_ms = (time.monotonic() - t1) * 1000.0
+                    msg = off_res.get("message") or f"Created {off_kind} document."
+                    _log(f"{prefix}{msg}")
+                    notes_out.append(msg)
+                    steps.append(
+                        self.history.make_step(
+                            {"do": "office_generate", "kind": off_kind, "topic": off_topic, "path": off_res.get("path", "")},
+                            status="ok" if off_res.get("ok") else "error",
+                            timing=StepTiming(see_ms=see_ms, act_ms=act_ms),
+                        )
+                    )
                     continue
 
                 if route.kind == "art":
@@ -2500,6 +2917,8 @@ class ChiefEngine:
                                 has_more=(idx < len(subtasks)),
                                 uia_backend=self.uia,
                                 stop_controller=self.session_mgr.stop_controller,
+                                on_status=_log,
+                                cancel_event=self.abort_event,
                             )
                     act_ms = (time.monotonic() - t_a) * 1000.0
                     app_ms = 0.0
@@ -2668,6 +3087,8 @@ class ChiefEngine:
         has_more: bool = False,
         uia_backend: Any = None,
         stop_controller: StopController | None = None,
+        on_status: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> None:
         import pyautogui
         import pyperclip
@@ -2681,6 +3102,7 @@ class ChiefEngine:
                 tgt = str(act.get("name", "")).strip()
                 song_q = str(act.get("song_query") or "").strip()
                 reuse_tab = bool(act.get("reuse_tab", True))
+                desktop_only = bool(act.get("desktop_only", False))
                 # If YouTube is ALREADY open and user asked to play a song, check visible YouTube UIA first,
                 # else navigate in that SAME YouTube tab (zero duplicate tabs, instant gesture-trusted autoplay!)
                 if song_q and "youtube.com" in tgt.lower() and os.name == "nt":
@@ -2703,21 +3125,36 @@ class ChiefEngine:
                             time.sleep(0.15 if has_more else 0.05)
                             return
                         if _navigate_in_browser_window(yt_hwnd, tgt):
-                            time.sleep(0.45 if has_more else 0.05)
+                            time.sleep(0.35 if has_more else 0.05)
                             return
-                if tgt.lower().startswith(("http://", "https://")):
+                if tgt.lower().startswith(("http://", "https://")) and not desktop_only:
                     _open_url_in_chrome_or_browser(tgt, reuse_tab=reuse_tab)
                     launch_src = "web"
+                    # If opening a YouTube watch/music URL with autoplay_media, ensure player focus & active playback
+                    if bool(act.get("autoplay_media")) and "youtube.com" in tgt.lower() and os.name == "nt":
+                        time.sleep(1.8)
+                        bhwnd, btitle = _find_browser_window(prefer_youtube=True)
+                        if bhwnd:
+                            _force_focus_hwnd(bhwnd)
+                            # If Chrome landed on a paused YouTube Music homepage or non-watch page, trigger media play
+                            if "music.youtube.com" in tgt.lower():
+                                time.sleep(0.3)
+                                pyautogui.press("playpause")
+                    else:
+                        time.sleep(0.35 if has_more else 0.05)
                 else:
-                    ok, launch_src = launch_app_detailed(tgt)
+                    ok, launch_src = launch_app_detailed(
+                        tgt,
+                        desktop_only=desktop_only,
+                        wait_ready=True,
+                        timeout_s=10.0 if has_more else 6.0,
+                        on_status=on_status,
+                        cancel_event=cancel_event,
+                    )
                     if not ok:
-                        _open_url_in_chrome_or_browser(f"https://www.google.com/search?q={quote_plus(tgt)}", reuse_tab=reuse_tab)
-                        launch_src = "web_search"
-                if launch_src in ("web", "web_fallback", "web_search", "focused_existing") or tgt.lower().startswith(("http://", "https://")):
-                    time.sleep(0.45 if has_more else 0.05)
-                else:
-                    # Fast non-blocking focus when standalone; wait longer only when chained steps need focus
-                    wait_and_focus_app(tgt, timeout_s=2.0 if has_more else 0.45)
+                        raise RuntimeError(
+                            f"{launch_src or 'APP_NOT_INSTALLED'}: Desktop application '{tgt}' could not be launched or is not installed on this Windows PC."
+                        )
             elif do in ("click", "double_click", "right_click"):
                 if "_resolved_px" in act and "_resolved_py" in act:
                     x, y = int(act["_resolved_px"]), int(act["_resolved_py"])

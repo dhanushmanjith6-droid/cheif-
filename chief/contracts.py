@@ -383,3 +383,107 @@ class SpecialistOutcome:
     evidence: dict[str, Any] = field(default_factory=dict)
     verified_by_critic: bool = False
     critic_note: str = ""
+
+
+class ManagedTaskStatus(str, Enum):
+    PENDING = "pending"
+    QUEUED = "queued"
+    PLANNING = "planning"
+    RUNNING = "running"
+    WAITING_FOR_APPROVAL = "waiting_for_approval"
+    WAITING_FOR_RESOURCE = "waiting_for_resource"
+    PAUSED = "paused"
+    BLOCKED = "blocked"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class TaskPriority(int, Enum):
+    CRITICAL = 0
+    HIGH = 1
+    NORMAL = 2
+    LOW = 3
+
+
+class ExecutionLane(str, Enum):
+    RESEARCH = "research"
+    FILE_OPS = "file_ops"
+    DOC_GEN = "doc_gen"
+    API_BG = "api_bg"
+    DESKTOP_CONTROL = "desktop_control"
+
+
+@dataclass(frozen=True)
+class ShadowPlanPreview:
+    """Pre-execution dry-run impact preview (Shadow Mode) before running complex tasks."""
+
+    goal: str
+    apps_involved: tuple[str, ...]
+    expected_file_changes: tuple[str, ...]
+    required_permissions: tuple[str, ...]
+    dependencies: dict[str, tuple[str, ...]]
+    risks: tuple[str, ...]
+    estimated_resources: tuple[str, ...]
+    step_count: int
+    requires_approval: bool
+    plan_fingerprint: str
+
+
+@dataclass
+class ManagedTask:
+    """Tracked multitasking job across the 5 execution lanes with resource locking & checkpoints."""
+
+    task_id: str
+    name: str
+    description: str
+    lane: ExecutionLane = ExecutionLane.API_BG
+    priority: TaskPriority = TaskPriority.NORMAL
+    status: ManagedTaskStatus = ManagedTaskStatus.QUEUED
+    dependencies: list[str] = field(default_factory=list)
+    required_resources: list[str] = field(default_factory=list)
+    start_time: float = 0.0
+    end_time: float = 0.0
+    progress: float = 0.0
+    checkpoint: dict[str, Any] = field(default_factory=dict)
+    logs: list[str] = field(default_factory=list)
+    retry_count: int = 0
+    cancel_token: CancellationToken = field(default_factory=CancellationToken)
+    output_files: list[str] = field(default_factory=list)
+    error_details: str = ""
+    requires_approval: bool = False
+    approval_granted: bool = False
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "task_id": self.task_id,
+            "name": self.name,
+            "description": self.description,
+            "lane": self.lane.value,
+            "priority": self.priority.name.lower(),
+            "status": self.status.value,
+            "dependencies": list(self.dependencies),
+            "required_resources": list(self.required_resources),
+            "start_time": self.start_time,
+            "end_time": self.end_time,
+            "progress": round(float(self.progress), 3),
+            "retry_count": self.retry_count,
+            "output_files": list(self.output_files),
+            "error_details": self.error_details,
+            "requires_approval": self.requires_approval,
+            "approval_granted": self.approval_granted,
+            "recent_logs": list(self.logs[-6:]),
+        }
+
+
+@dataclass(frozen=True)
+class QualityInspectionReport:
+    """Independent Quality Inspector result verified outside the executing agent."""
+
+    target: str
+    kind: str  # "pptx" | "xlsx" | "docx" | "pdf" | "download" | "browser" | "file"
+    passed: bool
+    checks: dict[str, bool] = field(default_factory=dict)
+    metrics: dict[str, Any] = field(default_factory=dict)
+    issues: tuple[str, ...] = ()
+    summary: str = ""

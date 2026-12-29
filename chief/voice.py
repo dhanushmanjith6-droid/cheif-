@@ -58,7 +58,7 @@ _FW_WAKE_FAILED = False
 
 SR = 16000
 CHUNK = 1280  # 80 ms frames (Ultron exact cadence)
-ECHO_TAIL = 0.65
+ECHO_TAIL = 1.15
 
 _VIRTUAL_MIC_RE = re.compile(
     r"virtual|oculus|vad|stereo mix|sound mapper|hands-free|cable|voicemeeter|primary sound",
@@ -400,13 +400,27 @@ def resolve_voice(choice: str | None) -> str:
     return INDIAN_VOICES.get(raw, raw)
 
 
+_PRONUNCIATION_MAP: tuple[tuple[str, str], ...] = (
+    (r"\bCHIEF\b", "Chief"),
+    (r"\bDeepSeek\b", "Deep Seek"),
+    (r"\bPPTX\b", "PowerPoint"),
+    (r"\bXLSX\b", "Excel"),
+    (r"\bDOCX\b", "Word"),
+    (r"\bUIA\b", "U I A"),
+    (r"\bAPI\b", "A P I"),
+    (r"\bCPU\b", "C P U"),
+)
+
+
 def clean_speech_text(text: str) -> str:
-    """Strip markdown and URLs so Chief speaks naturally like a human."""
+    """Strip markdown/URLs and apply pronunciation cleanup so Chief speaks naturally like a human."""
     s = str(text or "").strip()
     if not s:
         return ""
     s = re.sub(r"https?://\S+", "the link", s)
     s = re.sub(r"[`*_#>\[\]{}|~]+", " ", s)
+    for pat, repl in _PRONUNCIATION_MAP:
+        s = re.sub(pat, repl, s)
     s = re.sub(r"\s+", " ", s).strip()
     return s[:360]
 
@@ -418,20 +432,30 @@ class WakeParse:
     wake_only: bool
 
 
+def _strip_repeated_wake_tail(tail: str) -> str:
+    clean = str(tail or "").strip(" \t\r\n,.!?;:-")
+    if not clean:
+        return ""
+    toks = [re.sub(r"[^a-z0-9]", "", w.lower()) for w in clean.split() if re.sub(r"[^a-z0-9]", "", w.lower())]
+    if toks and all(t in ("hey", "hi", "ok", "okay", "hello", "yo", "chief", "chiefs", "cheif", "sheef", "cheef") for t in toks):
+        return ""
+    return clean
+
+
 def parse_wake(text: str) -> WakeParse:
     cleaned = normalize_command_text(text).strip(" \t\r\n,.!?;:")
     if not cleaned:
         return WakeParse(False, "", False)
     m = _WAKE_RE.match(cleaned) or _BARE_MISHEARD_RE.match(cleaned)
     if m:
-        tail = (m.group(1) or "").strip(" \t\r\n,.!?;:-")
+        tail = _strip_repeated_wake_tail(m.group(1) or "")
         return WakeParse(True, tail, not bool(tail))
     words = cleaned.split()
     if len(words) >= 2 and words[0].lower().strip(",.") in ("hey", "hi", "he", "ok", "okay", "hello") and _near_wake(words[1]):
-        tail = " ".join(words[2:]).strip(" \t\r\n,.!?;:-")
+        tail = _strip_repeated_wake_tail(" ".join(words[2:]))
         return WakeParse(True, tail, not bool(tail))
     if words and _near_wake(words[0]):
-        tail = " ".join(words[1:]).strip(" \t\r\n,.!?;:-")
+        tail = _strip_repeated_wake_tail(" ".join(words[1:]))
         return WakeParse(True, tail, not bool(tail))
     return WakeParse(False, "", False)
 
@@ -546,6 +570,14 @@ def prewarm_stt() -> None:
 # ---------------------------------------------------------------------------
 # Pipelined Natural Indian Neural + Ultron Metallic TTS (`ChiefTTS`)
 # ---------------------------------------------------------------------------
+def _expected_voice_gender(voice: str) -> str:
+    """Infer target gender from a configured Edge-TTS voice name so offline fallback never flips gender."""
+    low = str(voice or "").lower()
+    if any(tok in low for tok in ("neerja", "swara", "shruti", "female", "zira", "heera")):
+        return "Female"
+    return "Male"
+
+
 class ChiefTTS:
     """Ultron-style pipelined mouth: pre-synthesizes sentence N+1 while sentence N plays."""
 
@@ -554,13 +586,18 @@ class ChiefTTS:
         enabled: bool = True,
         voice: str | None = None,
         rate: str = "+8%",
+        speed: float = 1.0,
+        volume: float = 0.95,
         on_level: Callable[[float], None] | None = None,
     ) -> None:
         self.enabled = bool(enabled)
         self.voice = resolve_voice(voice)
-        self.rate = rate
+        self.speed = max(0.70, min(1.60, float(speed)))
+        self.volume = max(0.05, min(1.0, float(volume)))
+        self.rate = rate if abs(self.speed - 1.0) < 0.01 else self._speed_to_edge_rate(self.speed)
         self.on_level = on_level
         self._lock = threading.Lock()
+        self._playback_lock = threading.Lock()
         self._speaking = False
         self._gen = 0
         self._mci_alias: str | None = None
@@ -574,6 +611,25 @@ class ChiefTTS:
         self._ready_q: queue.Queue[tuple[int, str, str, bytes | None]] = queue.Queue()
         threading.Thread(target=self._synth_worker, daemon=True, name="chief-tts-synth").start()
         threading.Thread(target=self._play_worker, daemon=True, name="chief-tts-play").start()
+
+    @staticmethod
+    def _speed_to_edge_rate(speed: float) -> str:
+        pct = int(round((max(0.70, min(1.60, float(speed))) - 1.0) * 100.0))
+        return f"+{pct}%" if pct >= 0 else f"{pct}%"
+
+    def set_speed(self, speed: float) -> str:
+        sp = max(0.70, min(1.60, float(speed)))
+        with self._lock:
+            self.speed = sp
+            self.rate = self._speed_to_edge_rate(sp)
+            self._cache.clear()
+        return self.rate
+
+    def set_volume(self, volume: float) -> float:
+        vol = max(0.05, min(1.0, float(volume)))
+        with self._lock:
+            self.volume = vol
+        return vol
 
     def prewarm_common(self) -> None:
         """Pre-synthesize common short replies in background for instant playback."""
@@ -623,35 +679,43 @@ class ChiefTTS:
             return cached
         is_ultron = v.startswith("ultron:")
         edge_voice = v.split(":", 1)[1] if is_ultron else v
+        import asyncio
         try:
-            import asyncio
             import edge_tts
-
-            async def _fetch() -> bytes:
-                pitch = "-12Hz" if is_ultron else ("-1Hz" if "Prabhat" in edge_voice else "+0Hz")
-                rate = "-6%" if is_ultron else self.rate
-                comm = edge_tts.Communicate(snippet, voice=edge_voice, rate=rate, pitch=pitch)
-                chunks: list[bytes] = []
-                async for item in comm.stream():
-                    if item.get("type") == "audio" and item.get("data"):
-                        chunks.append(item["data"])
-                return b"".join(chunks)
-
-            loop = asyncio.new_event_loop()
-            try:
-                audio = loop.run_until_complete(_fetch())
-            finally:
-                loop.close()
-            if audio and len(audio) > 512:
-                if len(snippet) <= 95 and len(self._cache) < 48:
-                    self._cache[(v, snippet)] = audio
-                return audio
         except Exception:
             return None
+
+        async def _fetch() -> bytes:
+            pitch = "-12Hz" if is_ultron else ("-1Hz" if "Prabhat" in edge_voice else "+0Hz")
+            rate = "-6%" if is_ultron else self.rate
+            comm = edge_tts.Communicate(snippet, voice=edge_voice, rate=rate, pitch=pitch)
+            chunks: list[bytes] = []
+            async for item in comm.stream():
+                if item.get("type") == "audio" and item.get("data"):
+                    chunks.append(item["data"])
+            return b"".join(chunks)
+
+        for attempt in range(2):
+            loop = asyncio.new_event_loop()
+            try:
+                audio = loop.run_until_complete(asyncio.wait_for(_fetch(), timeout=8.5))
+                if audio and len(audio) > 512:
+                    if len(snippet) <= 95 and len(self._cache) < 48:
+                        self._cache[(v, snippet)] = audio
+                    return audio
+            except Exception:
+                if attempt == 0:
+                    time.sleep(0.22)
+            finally:
+                loop.close()
         return None
 
-    def _play_pcm_with_meter(self, audio: np.ndarray, sr: int, gen: int) -> bool:
-        """Play float32 PCM through sounddevice in 40ms frames, streaming live RMS to HUD sphere."""
+    def _play_pcm_with_meter(self, audio: np.ndarray, sr: int, gen: int) -> str:
+        """Play float32 PCM through sounddevice in 40ms frames, streaming live RMS to HUD sphere.
+
+        Returns one of: 'ok', 'interrupted', 'partial', 'failed'.
+        """
+        played_frames = 0
         try:
             import sounddevice as sd
 
@@ -660,8 +724,9 @@ class ChiefTTS:
                 for pos in range(0, len(audio), step):
                     with self._lock:
                         if gen != self._gen:
-                            return False
-                    block = audio[pos : pos + step]
+                            return "interrupted"
+                        vol = self.volume
+                    block = np.clip(audio[pos : pos + step] * float(vol), -1.0, 1.0)
                     if self.on_level is not None:
                         rms = float(np.sqrt(np.mean(block * block))) if block.size else 0.0
                         try:
@@ -669,9 +734,12 @@ class ChiefTTS:
                         except Exception:
                             pass
                     out.write(block.reshape(-1, 1))
-            return True
+                    played_frames += int(block.size)
+            return "ok"
         except Exception:
-            return False
+            if sr > 0 and played_frames >= int(sr * 0.25):
+                return "partial"
+            return "failed"
         finally:
             if self.on_level is not None:
                 try:
@@ -680,71 +748,97 @@ class ChiefTTS:
                     pass
 
     def _play_mp3(self, data: bytes, gen: int, voice: str = "") -> bool:
-        # Prefer in-memory PyAV decode -> sounddevice so Ultron metallic FX & HUD voice-sync work seamlessly
-        decoded = _decode_mp3_to_float32(data)
-        if decoded is not None:
-            pcm, sr = decoded
-            if voice.startswith("ultron:"):
-                pcm = apply_ultron_fx(pcm, sr, amount=float(os.getenv("CHIEF_ULTRON_FX", "1.0")))
-            if self._play_pcm_with_meter(pcm, sr, gen):
-                return True
-
-        if os.name != "nt":
-            return False
-        tmp: Path | None = None
-        alias = f"chief_v3_tts_{gen}_{uuid.uuid4().hex[:6]}"
-        try:
-            with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
-                tmp = Path(tf.name)
-                tf.write(data)
+        with self._playback_lock:
             with self._lock:
                 if gen != self._gen:
-                    return False
-                self._mci_alias = alias
-            if self._mci(f'open "{tmp}" type mpegvideo alias {alias}') != 0:
-                return False
-            rc = self._mci(f"play {alias} wait")
-            self._mci(f"close {alias}")
-            return rc == 0
-        except Exception:
-            self._mci(f"close {alias}")
-            return False
-        finally:
-            with self._lock:
-                if self._mci_alias == alias:
-                    self._mci_alias = None
-            if tmp is not None:
-                try:
-                    tmp.unlink(missing_ok=True)
-                except Exception:
-                    pass
+                    return True
+            # Prefer in-memory PyAV decode -> sounddevice so Ultron metallic FX & HUD voice-sync work seamlessly
+            decoded = _decode_mp3_to_float32(data)
+            if decoded is not None:
+                pcm, sr = decoded
+                if voice.startswith("ultron:"):
+                    pcm = apply_ultron_fx(pcm, sr, amount=float(os.getenv("CHIEF_ULTRON_FX", "1.0")))
+                status = self._play_pcm_with_meter(pcm, sr, gen)
+                if status in ("ok", "interrupted", "partial"):
+                    return True
 
-    def _sapi_fallback(self, snippet: str, gen: int) -> None:
+            if os.name != "nt":
+                return False
+            with self._lock:
+                if gen != self._gen:
+                    return True
+            tmp: Path | None = None
+            alias = f"chief_v3_tts_{gen}_{uuid.uuid4().hex[:6]}"
+            try:
+                with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
+                    tmp = Path(tf.name)
+                    tf.write(data)
+                with self._lock:
+                    if gen != self._gen:
+                        return True
+                    self._mci_alias = alias
+                if self._mci(f'open "{tmp}" type mpegvideo alias {alias}') != 0:
+                    return False
+                rc = self._mci(f"play {alias} wait")
+                self._mci(f"close {alias}")
+                with self._lock:
+                    if gen != self._gen:
+                        return True
+                return rc == 0
+            except Exception:
+                self._mci(f"close {alias}")
+                with self._lock:
+                    if gen != self._gen:
+                        return True
+                return False
+            finally:
+                with self._lock:
+                    if self._mci_alias == alias:
+                        self._mci_alias = None
+                if tmp is not None:
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+
+    def _sapi_fallback(self, snippet: str, gen: int, voice: str = "") -> None:
         safe = snippet.replace("'", "''")
+        want_gender = _expected_voice_gender(voice or self.voice)
+        sapi_rate = max(-4, min(6, int(round((self.speed - 1.0) * 8.0))))
+        sapi_vol = max(10, min(100, int(round(self.volume * 100.0))))
         ps = (
             "Add-Type -AssemblyName System.Speech; "
             "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-            "$v = $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.Name -eq 'en-IN' } | Select-Object -First 1; "
+            f"$s.Rate = {sapi_rate}; $s.Volume = {sapi_vol}; "
+            f"$want = '{want_gender}'; "
+            "$all = $s.GetInstalledVoices() | Where-Object { $_.Enabled }; "
+            "$v = $all | Where-Object { $_.VoiceInfo.Culture.Name -eq 'en-IN' -and $_.VoiceInfo.Gender -eq $want } | Select-Object -First 1; "
+            "if (-not $v) { $v = $all | Where-Object { $_.VoiceInfo.Culture.Name -like 'en-*' -and $_.VoiceInfo.Gender -eq $want } | Select-Object -First 1 }; "
+            "if (-not $v) { $v = $all | Where-Object { $_.VoiceInfo.Gender -eq $want } | Select-Object -First 1 }; "
             "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }; "
             f"$s.Speak('{safe}'); $s.Dispose()"
         )
-        try:
-            proc = subprocess.Popen(
-                ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
-                creationflags=_CREATE_NO_WINDOW,
-            )
-            with self._lock:
-                if gen != self._gen:
-                    proc.terminate()
-                    return
-                self._proc = proc
-            proc.wait(timeout=18)
-        except Exception:
-            pass
-        finally:
-            with self._lock:
-                if self._proc is not None and self._proc.poll() is not None:
-                    self._proc = None
+        with self._playback_lock:
+            try:
+                with self._lock:
+                    if gen != self._gen:
+                        return
+                proc = subprocess.Popen(
+                    ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+                    creationflags=_CREATE_NO_WINDOW,
+                )
+                with self._lock:
+                    if gen != self._gen:
+                        proc.terminate()
+                        return
+                    self._proc = proc
+                proc.wait(timeout=18)
+            except Exception:
+                pass
+            finally:
+                with self._lock:
+                    if self._proc is not None and self._proc.poll() is not None:
+                        self._proc = None
 
     def _synth_worker(self) -> None:
         while True:
@@ -770,7 +864,7 @@ class ChiefTTS:
                     with self._lock:
                         still = gen == self._gen
                     if still:
-                        self._sapi_fallback(snippet, gen)
+                        self._sapi_fallback(snippet, gen, voice)
             finally:
                 with self._lock:
                     if gen == self._gen:
@@ -815,7 +909,7 @@ class ChiefTTS:
                 with self._lock:
                     if gen != self._gen:
                         return
-                self._sapi_fallback(snippet, gen)
+                self._sapi_fallback(snippet, gen, voice)
             finally:
                 with self._lock:
                     if gen == self._gen:
@@ -994,20 +1088,22 @@ def transcribe_audio_array(
             return "", True
         arr = normalize_audio_gain(arr)
         if fast_wake:
-            arr = arr[: int(SR * 2.4)]
-        # Append 0.25s silence tail so Whisper never clips final syllables ("WhatsApp", "Chief")
-        arr = np.concatenate([arr, np.zeros(SR // 4, dtype=np.float32)])
+            arr = arr[: int(SR * 3.5)]
+        # Pad 0.20s leading + 0.25s trailing silence so Whisper never clips opening ("Hey Chief") or final syllables
+        arr = np.concatenate([np.zeros(SR // 5, dtype=np.float32), arr, np.zeros(SR // 4, dtype=np.float32)])
         if float(np.sqrt(np.mean(arr * arr))) < 0.0018:
             return "", True
 
         lang_arg = "en" if (not language or language.lower().startswith("en")) else language
         if fast_wake:
+            # Short wake-only bursts (<=2.2s) benefit from hotwords; longer multi-word clips omit hotwords so ctranslate2 never drops opening tokens
+            hw_fast = "Hey Chief, Chief" if arr.size <= int(SR * 2.65) else None
             segs, _ = model.transcribe(
                 arr,
                 language=lang_arg,
                 beam_size=1,
-                hotwords="Chief, Hey Chief",
-                initial_prompt="Chief, hey Chief.",
+                hotwords=hw_fast,
+                initial_prompt=None,
                 without_timestamps=True,
                 condition_on_previous_text=False,
                 vad_filter=False,
@@ -1019,7 +1115,11 @@ def transcribe_audio_array(
                 return "", True
             return txt, True
 
-        prompt_arg = "Transcribe exact spoken English words and spelling clearly." if dictation else _STT_INITIAL_PROMPT
+        prompt_arg = (
+            "Transcribe exact spoken English words and spelling clearly."
+            if dictation
+            else get_default_accent_profile_prompt()
+        )
         hw_arg = None if dictation else _STT_HOTWORDS
         segs, _ = model.transcribe(
             arr,
@@ -1064,12 +1164,28 @@ def transcribe_faster_whisper(wav_bytes: bytes, *, language: str = "en", beam_si
         return "", False
 
 
-def _transcribe_gemini_status(wav_bytes: bytes, *, language: str = "en") -> tuple[str, bool]:
+def get_default_accent_profile_prompt() -> str:
+    try:
+        from .accent_trainer import get_default_accent_profile
+
+        return get_default_accent_profile().whisper_prompt_hint()
+    except Exception:
+        return _STT_INITIAL_PROMPT
+
+
+def _transcribe_gemini_status(wav_bytes: bytes, *, language: str = "en", indian_accent: bool = True) -> tuple[str, bool]:
     key, _ = resolve_key("gemini")
     if not key:
         return "", False
     b64 = base64.b64encode(wav_bytes).decode("ascii")
     lang_hint = f" ({language})" if language and language != "auto" else ""
+    accent_note = (
+        " The speaker has an Indian English accent and may say Hindi/Telugu song titles, Indian names, "
+        "or Windows app/control commands (e.g. Zaalima, Ishq Hai, Naatu Naatu, Kesariya, Telugu song, "
+        "next song, PowerPoint, Excel, Word, WhatsApp, Spotify, YouTube). Transcribe accurately in Latin script unless pure Hindi/Telugu."
+        if indian_accent
+        else ""
+    )
     client = get_http_client()
     for model in ("gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3-flash-preview"):
         payload = {
@@ -1079,8 +1195,8 @@ def _transcribe_gemini_status(wav_bytes: bytes, *, language: str = "en") -> tupl
                     "parts": [
                         {
                             "text": (
-                                f"Transcribe spoken words verbatim{lang_hint}. "
-                                "Never invent words. If silent or noise only, return strictly: [SILENCE]"
+                                f"Transcribe spoken words verbatim{lang_hint}.{accent_note} "
+                                "Never invent words. If silent, music lyrics, or background noise only, return strictly: [SILENCE]"
                             )
                         },
                         {"inlineData": {"mimeType": "audio/wav", "data": b64}},
@@ -1299,8 +1415,8 @@ class WakeListener:
         on_partial: Callable[[str], None] | None = None,
         on_level: Callable[[float], None] | None = None,
         on_error: Callable[[str], None] | None = None,
-        arm_window_s: float = 10.0,
-        follow_up_s: float = 8.0,
+        arm_window_s: float = 15.0,
+        follow_up_s: float = 15.0,
         pause_s: float = 0.55,
         echo_guard_s: float = ECHO_TAIL,
         rms_threshold: float = 240.0,
@@ -1309,6 +1425,18 @@ class WakeListener:
         barge_in_enabled: bool = True,
         barge_in_rms_multiplier: float = 2.2,
         mic_name: str = "",
+        wake_phrase: str = "Hey CHIEF",
+        wake_engine: str = "local_whisper_vad",
+        sensitivity: float = 0.65,
+        noise_rejection: bool = True,
+        stt_language: str = "en-IN",
+        ack_chime: bool = True,
+        mic_consent_granted: bool = True,
+        strict_wake_only: bool = True,
+        speaker_echo_guard: bool = True,
+        indian_accent_mode: bool = True,
+        accent_profile: object | None = None,
+        speaker_monitor: object | None = None,
     ) -> None:
         self.tts = tts
         self.on_wake = on_wake
@@ -1330,10 +1458,36 @@ class WakeListener:
         self.barge_in_enabled = bool(barge_in_enabled)
         self.barge_in_rms_multiplier = max(1.3, float(barge_in_rms_multiplier))
         self.mic_name = str(mic_name or "")
+        self.wake_phrase = str(wake_phrase or "Hey CHIEF").strip() or "Hey CHIEF"
+        self.wake_engine = str(wake_engine or "local_whisper_vad").strip()
+        self.sensitivity = max(0.1, min(0.95, float(sensitivity)))
+        self.noise_rejection = bool(noise_rejection)
+        self.stt_language = str(stt_language or "en-IN").strip()
+        self.ack_chime = bool(ack_chime)
+        self.mic_consent_granted = bool(mic_consent_granted)
+        self.strict_wake_only = bool(strict_wake_only)
+        self.speaker_echo_guard = bool(speaker_echo_guard)
+        self.indian_accent_mode = bool(indian_accent_mode)
+        self.muted = False
+
+        from .accent_trainer import WindowsSpeakerActivityMonitor, get_default_accent_profile
+        from .wake_word import build_wake_provider
+
+        self.accent_profile = accent_profile if accent_profile is not None else get_default_accent_profile()
+        self.speaker_monitor = speaker_monitor if speaker_monitor is not None else WindowsSpeakerActivityMonitor()
+        self.wake_provider = build_wake_provider(
+            self.wake_engine,
+            wake_phrase=self.wake_phrase,
+            sensitivity=self.sensitivity,
+            noise_rejection=self.noise_rejection,
+        )
+        if hasattr(self.wake_provider, "require_greeting"):
+            self.wake_provider.require_greeting = self.strict_wake_only
 
         self.ignore_while_acting = False
         self.conversing = False
         self.last_peak_rms: float = 0.0
+        self.reconnect_count: int = 0
         self._running = False
         self._state = "paused"
         self._armed_until: float = 0.0
@@ -1342,6 +1496,24 @@ class WakeListener:
         self._restart_ev = threading.Event()
         self._ptt_ev = threading.Event()
         self._mic_lock = threading.Lock()
+
+    def set_wake_phrase(self, phrase: str) -> None:
+        clean = str(phrase or "Hey CHIEF").strip() or "Hey CHIEF"
+        self.wake_phrase = clean
+        self.wake_provider.set_wake_phrase(clean)
+
+    def set_sensitivity(self, sensitivity: float) -> None:
+        val = max(0.1, min(0.95, float(sensitivity)))
+        self.sensitivity = val
+        self.wake_provider.set_sensitivity(val)
+
+    def set_muted(self, muted: bool) -> None:
+        self.muted = bool(muted)
+        if self.muted:
+            self.stop()
+            self._emit_state("muted")
+        else:
+            self.start()
 
     @property
     def is_running(self) -> bool:
@@ -1405,6 +1577,8 @@ class WakeListener:
     def process_transcript(self, text: str, now: float | None = None) -> tuple[str, str]:
         ts = time.monotonic() if now is None else float(now)
         cleaned = normalize_command_text(text)
+        if self.indian_accent_mode and self.accent_profile is not None:
+            cleaned = normalize_command_text(self.accent_profile.apply_corrections(cleaned))
         if not cleaned or _HALLUCINATION_RE.match(cleaned):
             return "ignore", ""
         low = cleaned.lower().strip(" \t\r\n,.!?;:")
@@ -1416,36 +1590,85 @@ class WakeListener:
             self.conversing = False
             return "stop", ""
 
-        parsed = parse_wake(cleaned)
+        from .wake_word import match_wake_phrase
+
+        matched_w, _conf_w, tail_w, _rej_w = match_wake_phrase(
+            cleaned,
+            wake_phrase=self.wake_phrase,
+            sensitivity=self.sensitivity,
+            require_greeting=self.strict_wake_only,
+        )
+        if matched_w:
+            parsed = WakeParse(True, tail_w, not bool(tail_w))
+        elif self.strict_wake_only:
+            parsed = WakeParse(False, "", False)
+        else:
+            parsed = parse_wake(cleaned)
         if parsed.triggered:
             if parsed.wake_only:
-                if ts <= self._armed_until or (ts - self._last_ack_ts) < 6.0:
+                if ts <= self._armed_until or (ts - self._last_ack_ts) < 5.0:
                     self._armed_until = ts + self.arm_window_s
                     return "ignore", ""
                 self._armed_until = ts + self.arm_window_s
                 self._last_ack_ts = ts
-                self.conversing = True
-                return "wake_ack", "Yes, sir?"
+                self.conversing = not self.strict_wake_only
+                return "wake_ack", "Yes, I'm listening."
             self._armed_until = 0.0
-            self.conversing = True
+            self.conversing = not self.strict_wake_only
             return "command", parsed.command
 
         if ts <= self._armed_until:
             self._armed_until = 0.0
-            self.conversing = True
+            self.conversing = not self.strict_wake_only
             return "command", cleaned.strip(" \t\r\n,.!?;:")
 
-        # Active 8-second follow-up window after Chief's last spoken reply
-        if self.conversing and self.tts.last_spoken_end > 0 and (ts - self.tts.last_spoken_end) < self.follow_up_s:
+        # Follow-up window ONLY when strict_wake_only is disabled (prevents speaker/YouTube output from triggering!)
+        if (not self.strict_wake_only) and self.conversing and self.tts.last_spoken_end > 0 and (ts - self.tts.last_spoken_end) < self.follow_up_s:
             return "command", cleaned.strip(" \t\r\n,.!?;:")
 
         if self.direct_commands and is_likely_direct_command(cleaned):
-            self.conversing = True
+            self.conversing = not self.strict_wake_only
             return "command", cleaned.strip(" \t\r\n,.!?;:")
         if self.hands_free and is_valid_hands_free_utterance(cleaned):
-            self.conversing = True
+            self.conversing = not self.strict_wake_only
             return "command", cleaned.strip(" \t\r\n,.!?;:")
         return "ignore", ""
+
+    def record_calibration_audio(self, *, max_s: float = 5.5) -> tuple[str, float]:
+        """Record one calibration phrase in memory (never saved to disk) and return raw local STT + peak RMS."""
+        self.tts.stop()
+        self._ptt_ev.set()
+        self._restart_ev.set()
+        try:
+            self._emit_state("listening")
+            with self._mic_lock:
+                wav, peak, heard = record_utterance(
+                    stop_event=self._stop_ev,
+                    on_level=self.on_level,
+                    device=pick_mic(self.mic_name),
+                    chunk_ms=80,
+                    speech_rms=22.0,
+                    silence_end_s=max(0.70, self.pause_s),
+                    max_utterance_s=max(2.5, min(9.0, float(max_s))),
+                    idle_timeout_s=max(3.0, min(9.0, float(max_s))),
+                    min_speech_frames=2,
+                    warmup_chunks=2,
+                    keep_all_on_manual_stop=True,
+                )
+            self.last_peak_rms = float(peak)
+            if not heard or len(wav) <= 800:
+                return "", float(peak)
+            self._emit_state("thinking")
+            with wave.open(io.BytesIO(wav), "rb") as wf:
+                raw_pcm = wf.readframes(wf.getnframes())
+            arr = np.frombuffer(raw_pcm, dtype=np.int16).astype(np.float32) / 32768.0
+            raw_txt, _ = transcribe_audio_array(arr, language="en", beam_size=2, fast_wake=False)
+            return normalize_command_text(raw_txt), float(peak)
+        finally:
+            self._ptt_ev.clear()
+            if self.on_level:
+                self.on_level(0.0)
+            self._emit_state("idle" if self._running else "paused")
 
     def listen_once(self, timeout_sec: float = 9.0, manual_stop_event: threading.Event | None = None) -> str:
         self.tts.stop()
@@ -1513,7 +1736,7 @@ class WakeListener:
                     except Exception:
                         pass
                 now_c = time.monotonic()
-                if lv > max(noise * 2.2, 320.0):
+                if lv > max(noise * 1.85, 55.0):
                     last_voice, voiced = now_c, True
                 # Emit streaming partial transcript every ~1.4s during longer multi-clause voice commands
                 if voiced and self.on_partial is not None and (now_c - last_partial_ts) >= 1.4 and len(frames) >= 18:
@@ -1548,17 +1771,56 @@ class WakeListener:
             audio = np.concatenate(frames).astype(np.float32) / 32768.0
             fh_low = (fast_heard or "").lower()
             is_dict = bool(re.search(r"\b(?:type|write|spell)\b", fh_low))
-            txt, _ = transcribe_audio_array(audio, beam_size=2 if is_dict else 1, fast_wake=False, dictation=is_dict)
+            lang_code = (self.stt_language or "en-IN").split("-", 1)[0].lower()
+            # Post-wake ONLY (never during standby!): use Indian-accent Gemini multimodal STT when online
+            # for drastically higher accuracy on Indian English, Hinglish, Bollywood/Telugu songs & accents!
+            use_gemini_accent = (
+                (lang_code in ("hi", "te") or (self.indian_accent_mode and self.stt_language.lower() in ("en-in", "hi-in", "te-in")))
+                and bool(resolve_key("gemini")[0])
+            )
+            if use_gemini_accent:
+                pcm16_b = np.clip(normalize_audio_gain(audio) * 32767.0, -32768, 32767).astype(np.int16).tobytes()
+                bio = io.BytesIO()
+                with wave.open(bio, "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(SR)
+                    wf.writeframes(pcm16_b)
+                g_txt, _g_ok = _transcribe_gemini_status(bio.getvalue(), language=self.stt_language, indian_accent=self.indian_accent_mode)
+                txt = g_txt
+            if not txt:
+                if lang_code in ("hi", "te"):
+                    pcm16_b = np.clip(audio * 32767.0, -32768, 32767).astype(np.int16).tobytes()
+                    bio = io.BytesIO()
+                    with wave.open(bio, "wb") as wf:
+                        wf.setnchannels(1)
+                        wf.setsampwidth(2)
+                        wf.setframerate(SR)
+                        wf.writeframes(pcm16_b)
+                    txt = transcribe_wav(bio.getvalue(), language=lang_code, local_only=False)
+                else:
+                    txt, _ = transcribe_audio_array(audio, language="en", beam_size=2 if is_dict else 1, fast_wake=False, dictation=is_dict)
             if not txt:
                 txt = fast_heard
         txt = normalize_command_text(txt)
+        if self.indian_accent_mode and self.accent_profile is not None and txt:
+            txt = normalize_command_text(self.accent_profile.apply_corrections(txt))
         if not txt:
             if fast_heard and _is_wake_text(fast_heard):
-                self._armed_until = time.monotonic() + self.arm_window_s
-                self.conversing = True
-                if self.on_wake:
-                    self.on_wake("Yes, sir?")
-                self.tts.speak("Yes, sir?")
+                from .wake_word import match_wake_phrase
+
+                m_fb, _c_fb, _t_fb, _r_fb = match_wake_phrase(
+                    fast_heard,
+                    wake_phrase=self.wake_phrase,
+                    sensitivity=self.sensitivity,
+                    require_greeting=self.strict_wake_only,
+                )
+                if m_fb or not self.strict_wake_only:
+                    self._armed_until = time.monotonic() + self.arm_window_s
+                    self.conversing = not self.strict_wake_only
+                    if self.on_wake:
+                        self.on_wake("Yes, I'm listening.")
+                    self.tts.speak("Yes, I'm listening.")
             self._emit_state("idle")
             return
 
@@ -1578,13 +1840,13 @@ class WakeListener:
             if not stripped or _HALLUCINATION_RE.match(stripped):
                 if _is_wake_text(txt):
                     self._armed_until = now + self.arm_window_s
-                    self.conversing = True
+                    self.conversing = not self.strict_wake_only
                     if self.on_wake:
                         self.on_wake("Yes, sir?")
                     self.tts.speak("Yes, sir?")
                 self._emit_state("idle")
                 return
-            self.conversing = True
+            self.conversing = not self.strict_wake_only
             if self.on_command:
                 self.on_command(stripped)
             return
@@ -1607,11 +1869,24 @@ class WakeListener:
     def start(self) -> None:
         if self._running:
             return
+        if self.muted or not self.mic_consent_granted:
+            self._emit_state("muted")
+            if self.on_status:
+                self.on_status("Microphone muted / consent required")
+            return
+        from .always_on import check_windows_mic_permission
+
+        perm = check_windows_mic_permission()
+        if not perm.get("allowed", True):
+            self._emit_state("error")
+            if self.on_error:
+                self.on_error(str(perm.get("detail") or "Windows microphone permission denied."))
+            return
         self._running = True
         self._stop_ev.clear()
         self._restart_ev.clear()
         if self.on_status:
-            self.on_status('Listening (say "Chief" or a direct command)...')
+            self.on_status(f'Standby (local wake "{self.wake_phrase}")...')
 
         def _runner() -> None:
             import sounddevice as sd
@@ -1619,15 +1894,16 @@ class WakeListener:
             try:
                 _get_wake_whisper()
                 _get_faster_whisper()
+                backoff = 1.0
                 while self._running and not self._stop_ev.is_set():
-                    if self._ptt_ev.is_set():
+                    if self._ptt_ev.is_set() or self.muted:
                         time.sleep(0.08)
                         continue
                     self._restart_ev.clear()
                     dev = pick_mic(self.mic_name)
                     try:
                         with self._mic_lock:
-                            if not self._running or self._stop_ev.is_set() or self._ptt_ev.is_set():
+                            if not self._running or self._stop_ev.is_set() or self._ptt_ev.is_set() or self.muted:
                                 continue
                             with sd.InputStream(
                                 samplerate=SR,
@@ -1636,61 +1912,92 @@ class WakeListener:
                                 blocksize=CHUNK,
                                 device=dev,
                             ) as stream:
+                                backoff = 1.0
                                 self._continuous_loop(stream)
                     except OSError as exc:
+                        self.reconnect_count += 1
+                        self._emit_state("error")
+                        if self.on_error:
+                            self.on_error(f"Microphone disconnected/unavailable (reconnecting): {redact_secrets(str(exc))}")
+                        time.sleep(backoff)
+                        backoff = min(6.0, backoff * 1.5)
+                    except Exception as exc:
+                        self.reconnect_count += 1
                         self._emit_state("error")
                         if self.on_error:
                             self.on_error(redact_secrets(str(exc)))
-                        time.sleep(3.0)
-                    except Exception:
-                        self._emit_state("error")
-                        time.sleep(1.5)
+                        time.sleep(min(4.0, backoff))
+                        backoff = min(6.0, backoff * 1.5)
             finally:
                 self._running = False
-                self._emit_state("paused")
+                self._emit_state("muted" if self.muted else "paused")
                 if self.on_status:
-                    self.on_status("Voice wake OFF")
+                    self.on_status("Microphone muted" if self.muted else "Voice wake OFF")
 
         threading.Thread(target=_runner, daemon=True, name="chief-ears").start()
 
     def _continuous_loop(self, stream) -> None:
-        noise = 220.0
+        noise = 45.0
+        warmup_levels: list[float] = []
         pre: deque[np.ndarray] = deque(maxlen=5)  # 0.4s rolling pre-buffer
         warmed = 0
+        last_lock_check = 0.0
 
         while self._running and not self._stop_ev.is_set() and not self._restart_ev.is_set():
-            if self._ptt_ev.is_set():
+            if self._ptt_ev.is_set() or self.muted:
                 break
             chunk = stream.read(CHUNK)[0][:, 0]
             if warmed < 4:
                 warmed += 1
                 pre.append(chunk)
+                w_lv = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
+                warmup_levels.append(w_lv)
+                if warmed == 4 and warmup_levels:
+                    noise = max(12.0, min(180.0, float(np.median(warmup_levels))))
                 continue
 
             now = time.monotonic()
+            # Respect Windows Lock Screen cleanly (check once every 3s, never spin-sleep on normal desktop)
+            if (now - last_lock_check) >= 3.0:
+                last_lock_check = now
+                from .always_on import is_workstation_locked
+
+                if is_workstation_locked():
+                    pre.clear()
+                    self._emit_state("paused")
+                    time.sleep(0.5)
+                    continue
+
             level = float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2)))
             tts_busy = self.tts.is_speaking or (self.tts.last_spoken_end > 0 and (now - self.tts.last_spoken_end) < self.echo_guard_s)
 
-            # Phase 5 Live Barge-In while Chief is speaking or executing a desktop task (A05 & A07)
+            # Real-time Windows speaker output guard: never trigger on Chief's own voice or YouTube/music speakers!
+            spk_playing = False
+            spk_peak = 0.0
+            if self.speaker_echo_guard and self.speaker_monitor is not None:
+                spk_playing, spk_peak = self.speaker_monitor.is_speaker_playing(now=now)
+
+            # Hard drop ALL microphone audio while Chief's own TTS is playing + ECHO_TAIL (prevents self-echo loop!)
             if self.ignore_while_acting or tts_busy:
-                barge_bar = max(noise * 2.8, self.rms_threshold * self.barge_in_rms_multiplier, 440.0 if tts_busy else self.rms_threshold)
-                if self.barge_in_enabled and level >= barge_bar:
-                    b_frames = [chunk]
-                    b_peak = level
-                    b_quiet = 0
-                    while len(b_frames) < 18 and b_quiet < 4 and not self._stop_ev.is_set() and not self._restart_ev.is_set():
-                        c = stream.read(CHUNK)[0][:, 0]
-                        b_frames.append(c)
-                        lv = float(np.sqrt(np.mean(c.astype(np.float32) ** 2)))
-                        b_peak = max(b_peak, lv)
-                        b_quiet = b_quiet + 1 if lv < max(noise * 1.9, 240.0) else 0
-                    b_audio = np.concatenate(b_frames).astype(np.float32) / 32768.0
-                    b_txt, _ = transcribe_audio_array(b_audio, beam_size=1, fast_wake=True)
-                    if b_txt:
-                        b_kind, _ = self.handle_barge_in_transcript(b_txt, mic_rms=b_peak)
-                        if b_kind != "none":
-                            pre.clear()
-                            continue
+                if self.barge_in_enabled and self.ignore_while_acting and (not tts_busy) and (not spk_playing):
+                    barge_bar = max(noise * 2.8, self.rms_threshold * self.barge_in_rms_multiplier, 440.0)
+                    if level >= barge_bar:
+                        b_frames = [chunk]
+                        b_peak = level
+                        b_quiet = 0
+                        while len(b_frames) < 18 and b_quiet < 4 and not self._stop_ev.is_set() and not self._restart_ev.is_set():
+                            c = stream.read(CHUNK)[0][:, 0]
+                            b_frames.append(c)
+                            lv = float(np.sqrt(np.mean(c.astype(np.float32) ** 2)))
+                            b_peak = max(b_peak, lv)
+                            b_quiet = b_quiet + 1 if lv < max(noise * 1.9, 240.0) else 0
+                        b_audio = np.concatenate(b_frames).astype(np.float32) / 32768.0
+                        b_txt, _ = transcribe_audio_array(b_audio, beam_size=1, fast_wake=True)
+                        if b_txt:
+                            b_kind, _ = self.handle_barge_in_transcript(b_txt, mic_rms=b_peak)
+                            if b_kind != "none":
+                                pre.clear()
+                                continue
                 pre.clear()
                 self._emit_state("speaking" if self.tts.is_speaking else ("thinking" if self.ignore_while_acting else "idle"))
                 continue
@@ -1702,22 +2009,41 @@ class WakeListener:
                 except Exception:
                     pass
 
-            follow = (
-                (self.conversing and self.tts.last_spoken_end > 0 and (now - self.tts.last_spoken_end) < self.follow_up_s)
-                or (now <= self._armed_until)
+            # Armed window right after standalone "Hey Chief" -> "Yes, I'm listening." (never stay in follow while speakers play!)
+            armed_active = (now <= self._armed_until) and (not spk_playing)
+            follow = armed_active or (
+                (not self.strict_wake_only)
+                and (not spk_playing)
+                and self.conversing
+                and self.tts.last_spoken_end > 0
+                and (now - self.tts.last_spoken_end) < self.follow_up_s
             )
-            trigger_bar = max(noise * 2.2, self.rms_threshold)
-            loud = level > trigger_bar
+            # When laptop speakers are playing YouTube/music, dynamically raise required near-field mic threshold!
+            eff_rms_gate = self.rms_threshold + (spk_peak * 750.0 if spk_playing else 0.0)
+            vad_info = (
+                self.wake_provider.score_frame(
+                    chunk,
+                    sample_rate=SR,
+                    noise_floor_rms=max(noise, spk_peak * 420.0) if spk_playing else noise,
+                    rms_threshold=eff_rms_gate,
+                )
+                if hasattr(self.wake_provider, "score_frame")
+                else {"is_speech": level > max(noise * 2.2, eff_rms_gate), "rms": level}
+            )
+            loud = bool(vad_info.get("is_speech"))
+            if spk_playing and not loud and self.speaker_monitor is not None:
+                self.speaker_monitor.rejected_speaker_frames += 1
 
             if follow and loud:
                 self._emit_state("hearing")
                 seed_frames = [*pre, chunk]
                 pre.clear()
+                self._armed_until = 0.0
                 self._collect_and_dispatch(stream, seed_frames, noise, force_direct=True)
             elif loud:
                 frames = [chunk]
                 quiet = 0
-                # Up to 1.6s or until 0.40s of silence for fast wake / direct burst check
+                # Up to 1.6s or until 0.40s of silence for fast local wake check
                 while len(frames) < 20 and quiet < 5 and not self._stop_ev.is_set() and not self._restart_ev.is_set():
                     c = stream.read(CHUNK)[0][:, 0]
                     frames.append(c)
@@ -1727,34 +2053,40 @@ class WakeListener:
                             self.on_level(lv)
                         except Exception:
                             pass
-                    quiet = quiet + 1 if lv < max(noise * 1.7, 200.0) else 0
+                    quiet = quiet + 1 if lv < max(noise * 1.55, 45.0) else 0
 
                 all_frames = [*pre, *frames]
                 pre.clear()
                 audio_head = np.concatenate(all_frames).astype(np.float32) / 32768.0
-                fast_txt, _ = transcribe_audio_array(audio_head, beam_size=1, fast_wake=True)
-                if not fast_txt:
-                    continue
-                fast_norm = normalize_command_text(fast_txt)
-                is_wake = _is_wake_text(fast_norm)
-                is_stop = bool(_STOP_RE.match(fast_norm))
-                is_direct = self.direct_commands and is_likely_direct_command(fast_norm)
-                is_hf = self.hands_free and is_valid_hands_free_utterance(fast_norm)
+                det = self.wake_provider.evaluate_utterance(audio_head, sample_rate=SR, now=now)
+                fast_norm = normalize_command_text(det.transcript)
+                # While laptop speakers are playing, require high-confidence strict "Hey CHIEF" (zero song/video triggers!)
+                is_wake = bool(det.detected) and (det.confidence >= 0.85 if spk_playing else True)
+                is_stop = (not spk_playing) and bool(fast_norm and _STOP_RE.match(fast_norm))
+                is_direct = (not self.strict_wake_only) and (not spk_playing) and bool(fast_norm and self.direct_commands and is_likely_direct_command(fast_norm))
+                is_hf = (not self.strict_wake_only) and (not spk_playing) and bool(fast_norm and self.hands_free and is_valid_hands_free_utterance(fast_norm))
 
                 if is_stop:
                     self.tts.stop()
                     self.conversing = False
+                    self._armed_until = 0.0
                     if self.on_stop:
                         self.on_stop()
                     self._emit_state("idle")
                 elif is_wake or is_direct or is_hf:
                     self.tts.stop()
+                    if is_wake:
+                        self._emit_state("wake_detected")
+                        if self.ack_chime:
+                            from .voice_session import play_ack_chime
+
+                            play_ack_chime()
                     self._emit_state("hearing")
                     self._collect_and_dispatch(
                         stream,
                         all_frames,
                         noise,
-                        fast_heard=fast_norm,
+                        fast_heard=fast_norm or self.wake_phrase,
                         already_ended=(quiet >= 5),
                         force_direct=False,
                     )

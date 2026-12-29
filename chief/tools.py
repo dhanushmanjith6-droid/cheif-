@@ -1066,6 +1066,266 @@ class ToolRegistry:
                 mutating=False,
             )
         )
+        # -- CHIEF 5.0 Phase 2 & 6 Tools (Digital Twin, System Control, winget, Office COM & Inspector) --
+        self.register(
+            ToolSpec(
+                name="inspect_digital_twin",
+                description="Inspect live Windows capability map (monitors, DPI, telemetry, windows, Office COM, tools).",
+                handler=_handle_inspect_digital_twin,
+                optional_params=("include_installed_apps", "force"),
+                param_types={"include_installed_apps": bool, "force": bool},
+                risk_level=RiskLevel.LOW,
+                required_scope=PermissionScope.OBSERVE,
+                idempotent=True,
+                mutating=False,
+            )
+        )
+        self.register(
+            ToolSpec(
+                name="system_control",
+                description="Execute safe Windows system controls (volume, brightness, mute, battery, storage, media, network, printers).",
+                handler=_handle_system_control,
+                required_params=("action",),
+                optional_params=("params",),
+                param_types={"action": str, "params": dict},
+                risk_level=RiskLevel.MEDIUM,
+                required_scope=PermissionScope.CONTROL_UI,
+                idempotent=True,
+            )
+        )
+        self.register(
+            ToolSpec(
+                name="winget_package",
+                description="Search/list or approval-gated install/upgrade/uninstall packages via winget (never bypasses UAC).",
+                handler=_handle_winget_package,
+                required_params=("subcommand",),
+                optional_params=("package_id",),
+                param_types={"subcommand": str, "package_id": str},
+                risk_level=RiskLevel.HIGH,
+                required_scope=PermissionScope.RUN_COMMANDS,
+                idempotent=False,
+            )
+        )
+        self.register(
+            ToolSpec(
+                name="office_create_pptx",
+                description="Create a native PowerPoint presentation via Windows COM (never overwrites without approval).",
+                handler=_handle_office_create_pptx,
+                required_params=("output_path", "slides"),
+                optional_params=("animate", "transition", "pdf_path", "allow_overwrite"),
+                param_types={"output_path": str, "slides": list, "animate": bool, "transition": str, "pdf_path": str, "allow_overwrite": bool},
+                risk_level=RiskLevel.MEDIUM,
+                required_scope=PermissionScope.WRITE_FILES,
+                idempotent=False,
+            )
+        )
+        self.register(
+            ToolSpec(
+                name="office_create_excel",
+                description="Create a native Excel workbook with formulas/charts via Windows COM.",
+                handler=_handle_office_create_excel,
+                required_params=("output_path", "rows"),
+                optional_params=("sheet_name", "formulas", "add_chart", "chart_title", "pdf_path", "allow_overwrite"),
+                param_types={"output_path": str, "rows": list, "sheet_name": str, "formulas": dict, "add_chart": bool, "chart_title": str, "pdf_path": str, "allow_overwrite": bool},
+                risk_level=RiskLevel.MEDIUM,
+                required_scope=PermissionScope.WRITE_FILES,
+                idempotent=False,
+            )
+        )
+        self.register(
+            ToolSpec(
+                name="office_create_word",
+                description="Create a native Word document with styles/tables/PDF export via Windows COM.",
+                handler=_handle_office_create_word,
+                required_params=("output_path", "title", "sections"),
+                optional_params=("header_text", "footer_text", "pdf_path", "include_toc", "allow_overwrite"),
+                param_types={"output_path": str, "title": str, "sections": list, "header_text": str, "footer_text": str, "pdf_path": str, "include_toc": bool, "allow_overwrite": bool},
+                risk_level=RiskLevel.MEDIUM,
+                required_scope=PermissionScope.WRITE_FILES,
+                idempotent=False,
+            )
+        )
+        self.register(
+            ToolSpec(
+                name="office_inspect_quality",
+                description="Independently reopen and validate generated PPTX/XLSX/DOCX/PDF output files.",
+                handler=_handle_office_inspect_quality,
+                required_params=("path",),
+                optional_params=("required_terms", "expected_min_slides", "expected_min_rows"),
+                param_types={"path": str, "required_terms": list, "expected_min_slides": int, "expected_min_rows": int},
+                risk_level=RiskLevel.LOW,
+                required_scope=PermissionScope.READ_FILES,
+                idempotent=True,
+                mutating=False,
+            )
+        )
+
+
+def _handle_inspect_digital_twin(req: ActionRequest, ctx: ToolContext) -> ActionResult:
+    from .digital_twin import ComputerDigitalTwin
+
+    t0 = time.monotonic()
+    twin = ComputerDigitalTwin(approved_folders=(str(ctx.workspace.workspace_root),))
+    snap = twin.snapshot(force=bool(req.parameters.get("force", False)), include_installed_apps=bool(req.parameters.get("include_installed_apps", False)))
+    return ActionResult(
+        action_id=req.action_id,
+        status="verified",
+        truth=ResultTruth.VERIFIED,
+        started_at=t0,
+        finished_at=time.monotonic(),
+        target_observed="digital_twin",
+        postcondition_evidence=f"interfaces={','.join(snap['automation_interfaces'])}",
+    )
+
+
+def _handle_system_control(req: ActionRequest, _ctx: ToolContext) -> ActionResult:
+    from .digital_twin import WindowsSystemController
+
+    t0 = time.monotonic()
+    res = WindowsSystemController().perform(str(req.parameters.get("action") or ""), dict(req.parameters.get("params") or {}))
+    ok = bool(res.get("ok"))
+    return ActionResult(
+        action_id=req.action_id,
+        status="verified" if ok else "failed",
+        truth=ResultTruth.VERIFIED if ok else ResultTruth.FAILED,
+        started_at=t0,
+        finished_at=time.monotonic(),
+        postcondition_evidence=str(res.get("summary") or res.get("uri") or res.get("action") or "")[:180],
+        error_code=ErrorCode.NONE if ok else ErrorCode.APP_NOT_RESPONDING,
+        error_message="" if ok else str(res.get("error") or ""),
+    )
+
+
+def _handle_winget_package(req: ActionRequest, _ctx: ToolContext) -> ActionResult:
+    from .digital_twin import WindowsSystemController
+
+    t0 = time.monotonic()
+    res = WindowsSystemController().winget_action(
+        str(req.parameters.get("subcommand") or ""),
+        str(req.parameters.get("package_id") or ""),
+        approval_id=req.approval_id,
+    )
+    ok = bool(res.get("ok"))
+    return ActionResult(
+        action_id=req.action_id,
+        status="verified" if ok else "blocked" if res.get("requires_approval") else "failed",
+        truth=ResultTruth.VERIFIED if ok else ResultTruth.BLOCKED if res.get("requires_approval") else ResultTruth.FAILED,
+        started_at=t0,
+        finished_at=time.monotonic(),
+        postcondition_evidence=str(res.get("stdout") or "")[:180],
+        error_code=ErrorCode.NONE if ok else ErrorCode.BLOCKED_BY_POLICY if res.get("requires_approval") else ErrorCode.APP_NOT_RESPONDING,
+        error_message="" if ok else str(res.get("error") or res.get("stderr") or ""),
+    )
+
+
+def _handle_office_create_pptx(req: ActionRequest, _ctx: ToolContext) -> ActionResult:
+    from .office import PowerPointCOMAdapter
+
+    t0 = time.monotonic()
+    p = req.parameters
+    res = PowerPointCOMAdapter().create_presentation(
+        str(p["output_path"]),
+        list(p.get("slides") or []),
+        animate=bool(p.get("animate", True)),
+        transition=str(p.get("transition") or "fade"),
+        pdf_path=p.get("pdf_path"),
+        allow_overwrite=bool(p.get("allow_overwrite", False)),
+    )
+    ok = bool(res.get("ok"))
+    return ActionResult(
+        action_id=req.action_id,
+        status="verified" if ok else "failed",
+        truth=ResultTruth.VERIFIED if ok else ResultTruth.FAILED,
+        started_at=t0,
+        finished_at=time.monotonic(),
+        target_observed=str(res.get("path") or ""),
+        postcondition_evidence=f"slides={res.get('slide_count', 0)};anim={res.get('animations_applied', 0)}" if ok else "",
+        error_code=ErrorCode.NONE if ok else ErrorCode.APP_NOT_RESPONDING,
+        error_message="" if ok else str(res.get("error") or ""),
+    )
+
+
+def _handle_office_create_excel(req: ActionRequest, _ctx: ToolContext) -> ActionResult:
+    from .office import ExcelCOMAdapter
+
+    t0 = time.monotonic()
+    p = req.parameters
+    res = ExcelCOMAdapter().create_dashboard_workbook(
+        str(p["output_path"]),
+        list(p.get("rows") or []),
+        sheet_name=str(p.get("sheet_name") or "Data"),
+        formulas=p.get("formulas"),
+        add_chart=bool(p.get("add_chart", True)),
+        chart_title=str(p.get("chart_title") or "Summary Chart"),
+        pdf_path=p.get("pdf_path"),
+        allow_overwrite=bool(p.get("allow_overwrite", False)),
+    )
+    ok = bool(res.get("ok"))
+    return ActionResult(
+        action_id=req.action_id,
+        status="verified" if ok else "failed",
+        truth=ResultTruth.VERIFIED if ok else ResultTruth.FAILED,
+        started_at=t0,
+        finished_at=time.monotonic(),
+        target_observed=str(res.get("path") or ""),
+        postcondition_evidence=f"rows={res.get('row_count', 0)};chart={res.get('chart_created', False)}" if ok else "",
+        error_code=ErrorCode.NONE if ok else ErrorCode.APP_NOT_RESPONDING,
+        error_message="" if ok else str(res.get("error") or ""),
+    )
+
+
+def _handle_office_create_word(req: ActionRequest, _ctx: ToolContext) -> ActionResult:
+    from .office import WordCOMAdapter
+
+    t0 = time.monotonic()
+    p = req.parameters
+    res = WordCOMAdapter().create_document(
+        str(p["output_path"]),
+        str(p.get("title") or "Document"),
+        list(p.get("sections") or []),
+        header_text=str(p.get("header_text") or ""),
+        footer_text=str(p.get("footer_text") or "Generated by CHIEF 5.0"),
+        pdf_path=p.get("pdf_path"),
+        include_toc=bool(p.get("include_toc", False)),
+        allow_overwrite=bool(p.get("allow_overwrite", False)),
+    )
+    ok = bool(res.get("ok"))
+    return ActionResult(
+        action_id=req.action_id,
+        status="verified" if ok else "failed",
+        truth=ResultTruth.VERIFIED if ok else ResultTruth.FAILED,
+        started_at=t0,
+        finished_at=time.monotonic(),
+        target_observed=str(res.get("path") or ""),
+        postcondition_evidence=f"paragraphs={res.get('paragraph_count', 0)};tables={res.get('table_count', 0)}" if ok else "",
+        error_code=ErrorCode.NONE if ok else ErrorCode.APP_NOT_RESPONDING,
+        error_message="" if ok else str(res.get("error") or ""),
+    )
+
+
+def _handle_office_inspect_quality(req: ActionRequest, _ctx: ToolContext) -> ActionResult:
+    from .office import OfficeExportManager
+
+    t0 = time.monotonic()
+    p = req.parameters
+    res = OfficeExportManager().verify_artifact(
+        str(p["path"]),
+        required_terms=p.get("required_terms"),
+        expected_min_slides=int(p.get("expected_min_slides", 1)),
+        expected_min_rows=int(p.get("expected_min_rows", 1)),
+    )
+    ok = bool(res.get("ok"))
+    return ActionResult(
+        action_id=req.action_id,
+        status="verified" if ok else "failed",
+        truth=ResultTruth.VERIFIED if ok else ResultTruth.FAILED,
+        started_at=t0,
+        finished_at=time.monotonic(),
+        target_observed=str(res.get("target") or ""),
+        postcondition_evidence=str(res.get("summary") or ""),
+        error_code=ErrorCode.NONE if ok else ErrorCode.AMBIGUOUS_RESULT,
+        error_message="" if ok else "; ".join(res.get("issues") or []),
+    )
 
 
 def build_default_tool_registry(

@@ -225,7 +225,40 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_stop(_args: argparse.Namespace) -> int:
+    """Trigger immediate local emergency stop on any running CHIEF instance (used by Taskbar Emergency Stop shortcut)."""
+    import urllib.request
+
+    stopped = False
+    for port in range(8765, 8777):
+        base = f"http://127.0.0.1:{port}"
+        try:
+            req = urllib.request.Request(
+                f"{base}/v1/chief/stop",
+                data=b"{}",
+                headers={"Content-Type": "application/json", "Origin": base},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=0.8) as resp:
+                if resp.status == 200:
+                    stopped = True
+                    break
+        except Exception:
+            continue
+    if stopped:
+        print("CHIEF emergency stop sent.")
+        return 0
+    print("No running CHIEF instance found on ports 8765-8776.")
+    return 0
+
+
 def cmd_autostart(args: argparse.Namespace) -> int:
+    if args.action == "install-shortcuts":
+        from .launcher_setup import install_zero_terminal_launchers
+
+        res = install_zero_terminal_launchers(enable_autostart=True)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
     if args.action == "status":
         print(f"Auto-start: {'ENABLED' if is_autostart_enabled() else 'DISABLED'}")
         return 0
@@ -236,11 +269,14 @@ def cmd_autostart(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="chief", description=f"Chief v{CHIEF_VERSION} — Freefall-aligned Windows AI Agent")
+    p.add_argument("--minimized", action="store_true", help="Start minimized in system tray + floating orb without opening full HUD")
     sub = p.add_subparsers(dest="cmd")
 
-    pg = sub.add_parser("gui", help="Launch Ultron-style Crimson Holographic HUD + 3D Neural Orb + Tray")
-    pg.add_argument("--tk", action="store_true", help="Launch classic Tkinter Crimson HUD instead of Edge App HUD")
+    pg = sub.add_parser("gui", help="Launch Selen Cosmic Glass Floating 3D Orb + Tray (add --hud for full HUD window)")
+    pg.add_argument("--tk", action="store_true", help="Launch classic Tkinter HUD instead of Edge App HUD")
+    pg.add_argument("--hud", action="store_true", help="Open full Selen Glass HUD window on launch")
     pg.add_argument("--tray-only", action="store_true", help="Start Floating 3D Orb & System Tray without immediately opening HUD")
+    pg.add_argument("--minimized", action="store_true", help="Start minimized in system tray + floating orb without opening full HUD")
 
     pv = sub.add_parser("voice", help="Interactive terminal voice mode (Indian neural voice)")
     pv.add_argument("--provider", default=None)
@@ -293,8 +329,9 @@ def build_parser() -> argparse.ArgumentParser:
     pm.add_argument("--provider", default=None)
     pm.add_argument("--http-port", type=int, default=0)
 
-    pa = sub.add_parser("autostart", help="Manage Windows login auto-start")
-    pa.add_argument("action", choices=("status", "enable", "disable"), default="status", nargs="?")
+    pa = sub.add_parser("autostart", help="Manage Windows login auto-start and zero-terminal desktop/Start Menu shortcuts")
+    pa.add_argument("action", choices=("status", "enable", "disable", "install-shortcuts"), default="status", nargs="?")
+    sub.add_parser("stop", help="Trigger immediate Emergency Stop on the running CHIEF assistant")
     return p
 
 
@@ -302,7 +339,7 @@ def main(argv: list[str] | None = None) -> int:
     raw_args = list(sys.argv[1:] if argv is None else argv)
     known_cmds = {
         "gui", "voice", "run", "doctor", "replay", "bench", "demo",
-        "models", "serve", "client", "mcp", "autostart", "-h", "--help",
+        "models", "serve", "client", "mcp", "autostart", "stop", "-h", "--help",
     }
     if raw_args and raw_args[0] not in known_cmds and not raw_args[0].startswith("-"):
         # Support direct commands like: `chief open whatsapp` or `.\chief.bat open paint 3d and draw a 3d cube`
@@ -314,9 +351,12 @@ def main(argv: list[str] | None = None) -> int:
             from .ui import launch_gui
 
             return launch_gui()
-        from .desktop import launch_desktop
+        from .desktop import launch_desktop, load_desktop_settings
 
-        return launch_desktop(open_hud_now=not getattr(args, "tray_only", False))
+        st = load_desktop_settings()
+        start_min = bool(getattr(args, "minimized", False)) or bool(getattr(args, "tray_only", False))
+        want_hud = (bool(getattr(args, "hud", False)) or bool(st.get("open_hud_on_startup", False))) and not start_min
+        return launch_desktop(open_hud_now=want_hud)
     dispatch = {
         "voice": cmd_voice,
         "run": cmd_run,
@@ -329,5 +369,6 @@ def main(argv: list[str] | None = None) -> int:
         "client": cmd_client,
         "mcp": cmd_mcp,
         "autostart": cmd_autostart,
+        "stop": cmd_stop,
     }
     return dispatch[args.cmd](args)

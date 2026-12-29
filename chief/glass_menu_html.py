@@ -88,34 +88,34 @@ def _build_menu_html() -> str:
 <title>CHIEF Neon Glass Menu</title>
 <style>
 :root{{
-  --cyan:#22d3ee;--violet:#a855f7;--indigo:#7c63f5;
-  --text:#f1f5f9;--muted:#94a3b8;--danger:#fb7185;--ok:#34d399;
+  --cyan:#79bfed;--violet:#7c87dc;--indigo:#65b2e3;
+  --text:#eef6ff;--muted:#9eb7d8;--danger:#fb7185;--ok:#34d399;
 }}
 *{{box-sizing:border-box}}
 html,body{{
   margin:0;padding:10px;width:100%;height:100%;overflow:hidden;color:var(--text);
-  background:radial-gradient(circle at 86% 6%,rgba(168,85,247,.26),transparent 40%),radial-gradient(circle at 12% 94%,rgba(34,211,238,.24),transparent 42%),#03050a;
+  background:radial-gradient(circle at 86% 6%,rgba(124,135,220,.30),transparent 42%),radial-gradient(circle at 12% 94%,rgba(121,191,237,.30),transparent 44%),#070e1d;
   font:13.5px/1.4 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;
 }}
-/* Signature Neon Glass Context Menu card with dual diagonal corner border glow (violet top-right, cyan bottom-left) */
+/* Selen Cosmic Glass Context Menu card with luminous ice-cyan + amethyst rim glow */
 .neon-frame{{
   position:relative;height:100%;border-radius:19px;padding:1.4px;
   background:
-    radial-gradient(circle at 98% 2%,rgba(168,85,247,.95) 0%,rgba(139,92,246,.32) 24%,transparent 48%),
-    radial-gradient(circle at 2% 98%,rgba(34,211,238,.95) 0%,rgba(56,189,248,.32) 24%,transparent 48%),
-    rgba(255,255,255,.10);
+    radial-gradient(circle at 98% 2%,rgba(124,135,220,.95) 0%,rgba(124,135,220,.32) 24%,transparent 48%),
+    radial-gradient(circle at 2% 98%,rgba(121,191,237,.95) 0%,rgba(101,178,227,.36) 24%,transparent 48%),
+    rgba(121,191,237,.22);
   box-shadow:
-    10px -10px 30px -12px rgba(168,85,247,.50),
-    -10px 10px 30px -12px rgba(34,211,238,.48),
-    0 24px 48px rgba(0,0,0,.78);
+    10px -10px 30px -12px rgba(124,135,220,.46),
+    -10px 10px 30px -12px rgba(121,191,237,.46),
+    0 24px 48px rgba(4,10,24,.78);
   animation:pop .18s cubic-bezier(.16,1,.3,1);
 }}
 @keyframes pop{{from{{opacity:0;transform:translateY(-6px) scale(.98)}}to{{opacity:1;transform:none}}}}
 .shell{{
   height:100%;display:flex;flex-direction:column;padding:12px;border-radius:18px;
-  background:linear-gradient(155deg,rgba(12,15,26,.94) 0%,rgba(7,9,16,.96) 100%);
-  backdrop-filter:blur(26px) saturate(145%);-webkit-backdrop-filter:blur(26px) saturate(145%);
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.07);
+  background:linear-gradient(155deg,rgba(15,29,54,.92) 0%,rgba(11,22,42,.95) 55%,rgba(24,26,56,.94) 100%);
+  backdrop-filter:blur(26px) saturate(150%);-webkit-backdrop-filter:blur(26px) saturate(150%);
+  box-shadow:inset 0 1px 0 rgba(210,234,255,.16);
 }}
 .srch-wrap{{
   display:flex;align-items:center;gap:8px;padding:8px 11px;border-radius:12px;
@@ -312,24 +312,24 @@ def _build_settings_html() -> str:
 <title>CHIEF Settings</title>
 <style>
 :root{{
-  --accent:#7c63f5;--accent-bar:#8b74ff;--cyan:#22d3ee;
-  --text:#f8fafc;--sub:#a1a1b5;--border:rgba(196,181,253,.24);
-  --row-bg:rgba(28,27,42,.56);--row-active:rgba(108,97,138,.44);
-  --circle-bg:rgba(255,255,255,.075);--ok:#34d399;--warn:#fbbf24;--err:#fb7185;
-  --card-grad:linear-gradient(135deg,rgba(25,24,38,.96) 0%,rgba(44,38,74,.92) 52%,rgba(74,60,126,.84) 100%);
-  --input-bg:rgba(16,15,28,.78);
+  --accent:#65b2e3;--accent-bar:#79bfed;--cyan:#79bfed;
+  --text:#eef6ff;--sub:#9eb7d8;--border:rgba(121,191,237,.32);
+  --row-bg:rgba(20,39,72,.52);--row-active:rgba(66,108,168,.38);
+  --circle-bg:rgba(121,191,237,.12);--ok:#34d399;--warn:#fbbf24;--err:#fb7185;
+  --card-grad:linear-gradient(135deg,rgba(15,29,54,.95) 0%,rgba(26,52,92,.88) 52%,rgba(54,52,112,.84) 100%);
+  --input-bg:rgba(9,19,38,.78);
 }}
 body.light-mode{{
-  --text:#1e1b4b;--sub:#4b5563;--border:rgba(124,99,245,.28);
-  --row-bg:rgba(255,255,255,.68);--row-active:rgba(124,99,245,.14);
-  --circle-bg:rgba(124,99,245,.12);
-  --card-grad:linear-gradient(135deg,rgba(248,247,255,.96) 0%,rgba(235,231,254,.92) 58%,rgba(220,213,252,.88) 100%);
-  --input-bg:rgba(255,255,255,.88);
+  --text:#0f172a;--sub:#475569;--border:rgba(101,178,227,.36);
+  --row-bg:rgba(255,255,255,.72);--row-active:rgba(101,178,227,.16);
+  --circle-bg:rgba(101,178,227,.14);
+  --card-grad:linear-gradient(135deg,rgba(244,249,255,.96) 0%,rgba(228,240,252,.92) 58%,rgba(224,228,252,.88) 100%);
+  --input-bg:rgba(255,255,255,.90);
 }}
 *{{box-sizing:border-box}}
 html,body{{
   margin:0;padding:10px;width:100%;height:100%;color:var(--text);
-  background:radial-gradient(circle at 82% 16%,rgba(124,99,245,.34),transparent 46%),radial-gradient(circle at 12% 88%,rgba(34,211,238,.12),transparent 44%),#171625;
+  background:radial-gradient(circle at 82% 16%,rgba(124,135,220,.30),transparent 46%),radial-gradient(circle at 12% 88%,rgba(121,191,237,.22),transparent 44%),#070e1d;
   font:13.5px/1.45 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;
 }}
 body.light-mode{{background:linear-gradient(135deg,#ede9fe,#f8fafc)}}
@@ -521,6 +521,69 @@ body.light-mode .status-msg{{background:rgba(255,255,255,.78);color:#312e81}}
       </div>
     </details>
 
+    <details id="sec-always-on" open>
+      <summary>{sec_voice}<div class="row-meta"><span class="row-title">Always-On Assistant</span><span class="row-sub">Wake word, startup, mic test, privacy &amp; health</span></div>{_CHEVRON_SVG}</summary>
+      <div class="sec-body">
+        <div class="note" style="font-weight:600;color:var(--cyan)">GENERAL</div>
+        <div class="row"><label>Start with Windows</label><input type="checkbox" id="ao-autostart" /></div>
+        <div class="row"><label>Start minimized in system tray</label><input type="checkbox" id="ao-start-min" checked /></div>
+        <div class="row"><label>Invisible sphere until "Hey CHIEF"</label><input type="checkbox" id="ao-auto-hide" checked /></div>
+        <div class="row"><label>Only respond to "Hey CHIEF" (strict)</label><input type="checkbox" id="ao-strict-wake" checked /></div>
+        <div class="row"><label>Ignore speaker / YouTube output</label><input type="checkbox" id="ao-speaker-guard" checked /></div>
+        <div class="row"><label>Indian accent mode (en-IN / Hinglish)</label><input type="checkbox" id="ao-indian-accent" checked /></div>
+        <div class="row"><label>Enable always-on mode</label><input type="checkbox" id="ao-enabled" checked /></div>
+        <div class="row"><label>Wake phrase</label><input type="text" id="ao-wake-phrase" value="Hey CHIEF" style="width:165px" /></div>
+        <div class="row"><label>Conversation timeout (<span id="ao-timeout-lbl">15s</span>)</label><input type="range" id="ao-timeout" min="5" max="45" step="1" value="15" /></div>
+
+        <div class="note" style="font-weight:600;color:var(--cyan);margin-top:6px">MICROPHONE</div>
+        <div class="row"><label>Microphone device</label><select id="ao-mic" style="width:185px"></select></div>
+        <div class="row"><label>Wake sensitivity</label><input type="range" id="ao-sens" min="0.2" max="0.9" step="0.05" value="0.65" /></div>
+        <div class="row"><label>Microphone mute (immediate)</label><input type="checkbox" id="ao-mute" /></div>
+        <div class="row"><label>Background noise / TV rejection</label><input type="checkbox" id="ao-noise-rej" checked /></div>
+        <div class="btn-row"><button class="btn ghost" id="btn-ao-mic-test" type="button">Run Audio Input Test (1s)</button></div>
+        <div class="note" id="ao-mic-test-out">No test run yet (in-memory only, never saved).</div>
+
+        <div class="note" style="font-weight:600;color:var(--cyan);margin-top:6px">VOICE</div>
+        <div class="row"><label>Wake-word engine</label><select id="ao-wake-engine" style="width:185px"><option value="local_whisper_vad">Local Whisper + VAD (Default)</option><option value="openwakeword">openWakeWord (ONNX)</option><option value="porcupine">Picovoice Porcupine</option></select></div>
+        <div class="row"><label>Speech recognition model</label><select id="ao-stt-model" style="width:185px"><option value="small.en">Whisper small.en (Accurate)</option><option value="base.en">Whisper base.en (Fast)</option><option value="tiny.en">Whisper tiny.en (Ultra-Fast)</option><option value="base">Whisper base (Multilingual)</option></select></div>
+        <div class="row"><label>Language</label><select id="ao-lang" style="width:185px"><option value="en-IN">English (India)</option><option value="en-US">English (US)</option><option value="hi-IN">Hindi</option><option value="te-IN">Telugu</option></select></div>
+        <div class="row"><label>Voice selection</label><select id="ao-voice" style="width:185px"></select></div>
+        <div class="row"><label>Speaking speed (<span id="ao-speed-lbl">1.0x</span>)</label><input type="range" id="ao-speed" min="0.75" max="1.5" step="0.05" value="1.0" /></div>
+        <div class="row"><label>Voice volume</label><input type="range" id="ao-vol" min="0.1" max="1.0" step="0.05" value="0.95" /></div>
+        <div class="row"><label>Acknowledgement chime</label><input type="checkbox" id="ao-chime" checked /></div>
+
+        <div class="note" style="font-weight:600;color:var(--cyan);margin-top:6px">INDIAN ACCENT TRAINER (IN-MEMORY ONLY)</div>
+        <div class="col">
+          <label for="ao-cal-prompt">Calibration phrase to speak</label>
+          <select id="ao-cal-prompt"></select>
+        </div>
+        <div class="btn-row">
+          <button class="btn" id="btn-ao-train-accent" type="button">Train My Voice (Speak Phrase)</button>
+        </div>
+        <div class="key-wrap">
+          <input type="text" id="ao-corr-heard" placeholder="If Chief heard (e.g. xalima)" />
+          <input type="text" id="ao-corr-intended" placeholder="Should mean (e.g. Zaalima)" />
+          <button class="btn ghost" id="btn-ao-add-corr" type="button">Teach</button>
+        </div>
+        <div class="status-msg" id="ao-accent-out">Indian accent profile ready (built-in + personal rules).</div>
+
+        <div class="note" style="font-weight:600;color:var(--cyan);margin-top:6px">PRIVACY</div>
+        <div class="caps">
+          <span class="pill ok" id="ao-priv-local">Local Wake: ON</span>
+          <span class="pill ok" id="ao-priv-cloud">Standby Cloud: 0 B</span>
+          <span class="pill ok" id="ao-priv-rec">Disk Save: OFF</span>
+          <span class="pill ok" id="ao-priv-perm">Windows Mic: Checking</span>
+        </div>
+        <div class="row"><label>Microphone consent granted</label><input type="checkbox" id="ao-consent" checked /></div>
+
+        <div class="note" style="font-weight:600;color:var(--cyan);margin-top:6px">ADVANCED</div>
+        <div class="row"><label>Listener health</label><span class="pill ok" id="ao-health">healthy</span></div>
+        <div class="row"><label>CPU / RAM usage</label><span class="note" id="ao-res-usage">—</span></div>
+        <div class="row"><label>Wake / false-wake stats</label><span class="note" id="ao-wake-stats">—</span></div>
+        <div class="status-msg" id="ao-err-log">Audio error log: clean.</div>
+      </div>
+    </details>
+
     <details id="sec-voice">
       <summary>{sec_voice}<div class="row-meta"><span class="row-title">Voice</span><span class="row-sub">Microphone, speech &amp; language</span></div>{_CHEVRON_SVG}</summary>
       <div class="sec-body">
@@ -619,11 +682,11 @@ async function loadState(){{
   $("opt-notifications").checked=st.notifications!==false;
   $("opt-anim-int").value=st.animation_intensity??0.85;
   $("opt-icon-style").value=st.icon_style||"glass_3d";
-  $("opt-accent").value=st.accent||"iridescent-glass";
+  $("opt-accent").value=st.accent||"selen-glass";
   $("opt-orb-size").value=st.orb_size||96;
   $("opt-glow").value=st.glow_intensity??0.85;
   $("opt-anim-spd").value=st.animation_speed??1.0;
-  $("opt-ptr-color").value=st.pointer_color||"#22d3ee";
+  $("opt-ptr-color").value=st.pointer_color||"#79bfed";
   $("opt-ptr-fx").checked=st.pointer_click_effects!==false;
   $("opt-reduced").checked=!!st.reduced_motion;
   $("opt-temp").value=st.temperature??0.2;
@@ -644,8 +707,62 @@ async function loadState(){{
   const fillSel=(el,items,cur)=>{{el.innerHTML="";(items||[]).forEach(x=>{{const o=document.createElement("option");o.value=x;o.textContent=x;if(x===cur)o.selected=true;el.appendChild(o);}});}};
   fillSel($("opt-voice"),cat.voices||[],st.voice);
   fillSel($("opt-mic"),["",...(cat.mics||[])],st.mic||"");
+  fillSel($("ao-voice"),cat.voices||[],st.voice);
+  fillSel($("ao-mic"),["",...(cat.mics||[])],st.mic||"");
+  $("ao-start-min").checked=st.start_minimized!==false;
+  $("ao-auto-hide").checked=st.auto_hide_orb!==false;
+  $("ao-strict-wake").checked=st.strict_wake_only!==false;
+  $("ao-speaker-guard").checked=st.speaker_echo_guard!==false;
+  $("ao-indian-accent").checked=st.indian_accent_mode!==false;
+  $("ao-enabled").checked=st.always_on_enabled!==false;
+  $("ao-wake-phrase").value=st.wake_phrase||"Hey CHIEF";
+  const tov=st.conversation_timeout_s??st.follow_up_s??15;
+  $("ao-timeout").value=tov;$("ao-timeout-lbl").textContent=`${{tov}}s`;
+  $("ao-sens").value=st.wake_sensitivity??0.65;
+  $("ao-mute").checked=!!st.muted;
+  $("ao-noise-rej").checked=st.noise_rejection!==false;
+  $("ao-wake-engine").value=st.wake_engine||"local_whisper_vad";
+  $("ao-stt-model").value=st.stt_model||"small.en";
+  $("ao-lang").value=st.voice_language||"en-IN";
+  const spd=st.speech_speed??1.0;
+  $("ao-speed").value=spd;$("ao-speed-lbl").textContent=`${{Number(spd).toFixed(2)}}x`;
+  $("ao-vol").value=st.tts_volume??0.95;
+  $("ao-chime").checked=st.ack_chime!==false;
+  $("ao-consent").checked=st.mic_consent_granted!==false;
   if(st.active_provider)$("api-provider").value=st.active_provider;
   await loadApiStatus();
+  await loadAssistantStatus();
+}}
+async function loadAssistantStatus(){{
+  const a=await fetch("/v1/chief/assistant/status").then(r=>r.json()).catch(()=>({{}}));
+  if(!a.ok)return;
+  const su=a.startup||{{}};
+  $("ao-autostart").checked=!!su.enabled;
+  $("opt-autostart").checked=!!su.enabled;
+  const pr=a.privacy||{{}};
+  $("ao-priv-local").textContent=pr.local_wake_detection?"Local Wake: ON":"Local Wake: OFF";
+  $("ao-priv-cloud").textContent=`Standby Cloud: ${{pr.standby_cloud_bytes_sent||0}} B`;
+  $("ao-priv-rec").textContent=`Disk Save: ${{pr.disk_recordings_saved||0}}`;
+  const permOk=pr.windows_mic_permission?.allowed!==false;
+  $("ao-priv-perm").className="pill "+(permOk?"ok":"err");
+  $("ao-priv-perm").textContent=permOk?"Windows Mic: Allowed":"Windows Mic: Blocked";
+  const sup=a.supervisor||{{}};
+  $("ao-health").textContent=sup.overall||"healthy";
+  $("ao-res-usage").textContent=`CPU ${{sup.process_cpu_pct??0}}% · RAM ${{sup.process_ram_mb??0}} MB`;
+  const ws=a.wake_stats||{{}};
+  $("ao-wake-stats").textContent=`Wakes: ${{ws.wake_triggers||0}} · Rejected: ${{(ws.false_wake_rejections||0)+(ws.tv_noise_rejected||0)}} · Dup: ${{ws.duplicate_suppressed||0}}`;
+  const errs=sup.audio_errors||[];
+  $("ao-err-log").textContent=errs.length?errs.slice(-3).map(e=>e.error).join(" | "):"Audio error log: clean.";
+  const ap=a.accent_profile||{{}};
+  const prompts=ap.calibration_prompts||[];
+  const psel=$("ao-cal-prompt");
+  if(psel&&prompts.length&&!psel.options.length){{
+    prompts.forEach(p=>{{const o=document.createElement("option");o.value=p.text;o.textContent=p.text;psel.appendChild(o);}});
+  }}
+  const nCustom=Object.keys(ap.custom_corrections||{{}}).length;
+  const nBuilt=ap.builtin_rules_count||0;
+  const spkRej=a.speaker_guard?.rejected_speaker_frames||0;
+  $("ao-accent-out").textContent=`Indian Accent Profile: ${{nBuilt}} built-in + ${{nCustom}} personal rules · Calibrations: ${{ap.calibration_count||0}} · Speaker frames blocked: ${{spkRej}}`;
 }}
 const saveSet=patch=>post("/v1/chief/settings",patch);
 $("s-close").onclick=()=>window.close();
@@ -682,10 +799,20 @@ $("btn-key-replace").onclick=async()=>{{
 $("btn-key-remove").onclick=async()=>{{const v=$("api-provider").value;const r=await post("/v1/chief/api/key",{{op:"remove",provider:v}});setMsg(r.message||r.error||"Done.", r.ok?"ok":"err");await loadApiStatus();}};
 $("btn-api-test").onclick=async()=>{{
   const v=$("api-provider").value;setMsg("Testing API connection...");
-  const r=await post("/v1/chief/api/test",{{provider:v,base_url:$("api-base-url").value.trim(),model:$("api-model").value}});
+  const r=await post("/v1/chief/api/test",{{provider:v,base_url:$("api-base-url").value.trim(),model:$("api-model").value,api_key:$("api-key-input").value.trim()}});
   if(r.ok)setMsg(`Connected (${{r.latency_ms}} ms). Model '${{r.active_model}}' ready.`, "ok");
   else setMsg(r.error||"Connection test failed.", "err");
-  await loadApiStatus();
+  if(r.status==="model_unavailable"||(r.available_models&&r.available_models.length)){{
+    await loadModels(true);
+    if(r.suggested_model){{
+      const sel=$("api-model");
+      for(const o of sel.options){{if(o.value===r.suggested_model){{sel.value=r.suggested_model;break;}}}}
+      const cur=sel.options[sel.selectedIndex];
+      if(cur&&cur.dataset.caps)renderCaps(JSON.parse(cur.dataset.caps));
+    }}
+  }}else{{
+    await loadApiStatus();
+  }}
 }};
 $("api-enabled").onchange=()=>saveSet({{enabled_providers:{{...(stateData.settings?.enabled_providers||{{}}),[$("api-provider").value]:$("api-enabled").checked}}}});
 $("opt-autostart").onchange=()=>post("/v1/chief/autostart",{{enabled:$("opt-autostart").checked}});
@@ -720,6 +847,51 @@ $("opt-mic").onchange=()=>saveSet({{mic:$("opt-mic").value}});
 $("opt-lang").onchange=()=>saveSet({{voice_language:$("opt-lang").value}});
 $("opt-local-only").onchange=()=>saveSet({{local_only:$("opt-local-only").checked}});
 $("opt-req-apr").onchange=()=>saveSet({{require_approval_sensitive:$("opt-req-apr").checked}});
+$("ao-autostart").onchange=async()=>{{await post("/v1/chief/assistant/startup",{{enabled:$("ao-autostart").checked,start_minimized:$("ao-start-min").checked}});await loadAssistantStatus();}};
+$("ao-start-min").onchange=()=>saveSet({{start_minimized:$("ao-start-min").checked}});
+$("ao-auto-hide").onchange=()=>saveSet({{auto_hide_orb:$("ao-auto-hide").checked}});
+$("ao-strict-wake").onchange=()=>saveSet({{strict_wake_only:$("ao-strict-wake").checked}});
+$("ao-speaker-guard").onchange=()=>saveSet({{speaker_echo_guard:$("ao-speaker-guard").checked}});
+$("ao-indian-accent").onchange=()=>saveSet({{indian_accent_mode:$("ao-indian-accent").checked}});
+$("ao-enabled").onchange=()=>saveSet({{always_on_enabled:$("ao-enabled").checked}});
+$("ao-wake-phrase").onchange=()=>saveSet({{wake_phrase:$("ao-wake-phrase").value.trim()||"Hey CHIEF"}});
+$("ao-timeout").onchange=()=>{{const v=parseFloat($("ao-timeout").value);$("ao-timeout-lbl").textContent=`${{v}}s`;saveSet({{conversation_timeout_s:v,follow_up_s:v}});}};
+$("ao-mic").onchange=()=>saveSet({{mic:$("ao-mic").value}});
+$("ao-sens").onchange=()=>saveSet({{wake_sensitivity:parseFloat($("ao-sens").value)}});
+$("ao-mute").onchange=async()=>{{await post("/v1/chief/assistant/mute",{{muted:$("ao-mute").checked}});await loadAssistantStatus();}};
+$("ao-noise-rej").onchange=()=>saveSet({{noise_rejection:$("ao-noise-rej").checked}});
+$("ao-wake-engine").onchange=()=>saveSet({{wake_engine:$("ao-wake-engine").value}});
+$("ao-stt-model").onchange=()=>saveSet({{stt_model:$("ao-stt-model").value}});
+$("ao-lang").onchange=()=>saveSet({{voice_language:$("ao-lang").value}});
+$("ao-voice").onchange=()=>saveSet({{voice:$("ao-voice").value}});
+$("ao-speed").onchange=()=>{{const v=parseFloat($("ao-speed").value);$("ao-speed-lbl").textContent=`${{v.toFixed(2)}}x`;saveSet({{speech_speed:v}});}};
+$("ao-vol").onchange=()=>saveSet({{tts_volume:parseFloat($("ao-vol").value)}});
+$("ao-chime").onchange=()=>saveSet({{ack_chime:$("ao-chime").checked}});
+$("ao-consent").onchange=()=>saveSet({{mic_consent_granted:$("ao-consent").checked}});
+$("btn-ao-mic-test").onclick=async()=>{{
+  $("ao-mic-test-out").textContent="Sampling 1s microphone audio in memory...";
+  const r=await post("/v1/chief/assistant/mic_test",{{mic:$("ao-mic").value,duration_s:1.0}});
+  $("ao-mic-test-out").textContent=r.ok?`${{r.device_name}} · RMS ${{r.rms}} · Peak ${{r.peak}} (${{r.verdict}})`:(r.error||"Mic test failed.");
+}};
+$("btn-ao-train-accent").onclick=async()=>{{
+  const prompt=$("ao-cal-prompt").value||"Hey Chief, play Zaalima song on YouTube";
+  $("ao-accent-out").textContent=`Speak now: "${{prompt}}"`;
+  const r=await post("/v1/chief/assistant/train_accent",{{prompt}});
+  if(r.ok){{
+    const learned=Object.entries(r.learned||{{}}).map(([k,v])=>`${{k}}->${{v}}`).join(", ");
+    $("ao-accent-out").textContent=`Heard: "${{r.heard}}" · Match ${{Math.round((r.similarity||0)*100)}}%${{learned?" · Learned: "+learned:" · Exact match!"}}`;
+    await loadAssistantStatus();
+  }}else{{
+    $("ao-accent-out").textContent=r.error||"Calibration failed.";
+  }}
+}};
+$("btn-ao-add-corr").onclick=async()=>{{
+  const heard=$("ao-corr-heard").value.trim();
+  const intended=$("ao-corr-intended").value.trim();
+  const r=await post("/v1/chief/assistant/accent_correction",{{op:"add",heard,intended}});
+  if(r.ok){{$("ao-corr-heard").value="";$("ao-corr-intended").value="";$("ao-accent-out").textContent=`Learned: "${{r.heard}}" -> "${{r.intended}}"`;await loadAssistantStatus();}}
+  else $("ao-accent-out").textContent=r.error||"Provide both heard and intended words.";
+}};
 loadState();
 </script>
 </body>

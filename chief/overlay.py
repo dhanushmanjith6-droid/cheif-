@@ -354,3 +354,29 @@ class DesktopOverlayManager:
 
     def _publish(self) -> None:
         self.session_mgr.bus.publish("overlay_updated", self.snapshot())
+
+    def set_interaction_mode(self, mode: str) -> str:
+        """Switch explicitly between `do_it_for_me`, `teach_me`, and `watch_with_me`."""
+        allowed = {"do_it_for_me": "do", "teach_me": "teach", "watch_with_me": "watch", "do": "do", "teach": "teach", "watch": "watch"}
+        norm = allowed.get(str(mode or "do_it_for_me").strip().lower(), "do")
+        self.active_mode = norm
+        self.session_mgr.bus.publish("overlay_mode_changed", {"mode": norm})
+        return norm
+
+    def watch_and_suggest(self, observation: str, suggestion: str, bounds: tuple[int, int, int, int] = (48, 48, 460, 108)) -> OverlayShape:
+        """Non-controlling `WATCH WITH ME` guidance card without taking mouse/keyboard control."""
+        self.active_mode = "watch"
+        sh = OverlayShape(
+            kind="badge",
+            bounds=bounds,
+            label=f"WATCH: {observation} — {suggestion}".strip()[:140],
+            mode="watch",
+            ttl_s=8.0,
+        )
+        self.add_shape(sh)
+        return sh
+
+    def draw_text_note(self, text: str, bounds: tuple[int, int, int, int], *, mode: str = "teach") -> OverlayShape:
+        sh = OverlayShape(kind="badge", bounds=bounds, label=redact_secrets(text)[:140], mode=mode, ttl_s=10.0)
+        self.add_shape(sh)
+        return sh

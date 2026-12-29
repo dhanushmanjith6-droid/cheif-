@@ -37,6 +37,7 @@ _VENDOR_ENV_KEYS: dict[str, tuple[str, ...]] = {
     "anthropic": ("ANTHROPIC_API_KEY",),
     "openrouter": ("OPENROUTER_API_KEY",),
     "openai-compatible": ("CHIEF_COMPAT_API_KEY", "OPENAI_API_KEY"),
+    "picovoice": ("PICOVOICE_ACCESS_KEY",),
 }
 
 _CTRL_OR_WS_RE = re.compile(r"[\s\x00-\x1f\x7f]")
@@ -68,6 +69,18 @@ def _primary_env_name(vendor: str) -> str:
     v = _canonical_vendor(vendor)
     names = _VENDOR_ENV_KEYS.get(v, ())
     return names[0] if names else ""
+
+
+def sanitize_api_key_input(raw: str) -> str:
+    """Trim whitespace, strip optional leading 'Bearer ', and strip one outer pair of matching quotes/angle brackets."""
+    s = str(raw or "").strip()
+    if len(s) >= 2 and ((s[0] == '"' and s[-1] == '"') or (s[0] == "'" and s[-1] == "'") or (s[0] == "<" and s[-1] == ">")):
+        s = s[1:-1].strip()
+    if s.lower().startswith("bearer "):
+        cand = s[7:].strip()
+        if cand and " " not in cand:
+            s = cand
+    return s
 
 
 def validate_api_key_format(api_key: str) -> tuple[bool, str]:
@@ -219,14 +232,15 @@ class SecretVault:
         env_name = _primary_env_name(vendor)
         if not env_name:
             return False, f"Provider '{vendor}' does not use an API key."
-        clean = str(api_key or "").strip()
+        clean = sanitize_api_key_input(api_key)
         ok_fmt, err = validate_api_key_format(clean)
         if not ok_fmt:
             return False, err
 
         target = f"Chief:{env_name}"
         if self.use_wincred and _wincred_write(target, clean):
-            # Remove any stale DPAPI copy so WinCred stays the single source
+            # Remove any stale legacy WinCred entry and stale DPAPI copy so Chief:<ENV> stays the sole source
+            _wincred_delete(env_name)
             with self._lock:
                 data = self._load_dpapi_locked()
                 if env_name in data:
@@ -234,6 +248,10 @@ class SecretVault:
                     self._save_dpapi_locked(data)
             return True, "wincred"
 
+        if self.use_wincred:
+            # Ensure stale WinCred entries cannot silently shadow the newly saved DPAPI key
+            _wincred_delete(target)
+            _wincred_delete(env_name)
         with self._lock:
             data = self._load_dpapi_locked()
             data[env_name] = clean
@@ -275,6 +293,8 @@ class SecretVault:
             for env_name in env_names:
                 if _wincred_delete(f"Chief:{env_name}"):
                     removed_any = True
+                if _wincred_delete(env_name):
+                    removed_any = True
         with self._lock:
             data = self._load_dpapi_locked()
             for env_name in env_names:
@@ -307,6 +327,29 @@ class SecretVault:
     def all_statuses(self) -> dict[str, dict[str, Any]]:
         return {v: self.key_status(v) for v in _VENDOR_ENV_KEYS}
 
+    def diagnose_credential_sources(self, vendor: str) -> dict[str, Any]:
+        """Return strictly non-secret booleans showing which stores hold a key and which source is active."""
+        v = _canonical_vendor(vendor)
+        env_names = _VENDOR_ENV_KEYS.get(v, ())
+        wincred_chief = any(bool(_wincred_read(f"Chief:{e}")) for e in env_names) if self.use_wincred else False
+        wincred_legacy = any(bool(_wincred_read(e)) for e in env_names) if self.use_wincred else False
+        with self._lock:
+            dpapi_data = self._load_dpapi_locked()
+            dpapi_present = any(bool(dpapi_data.get(e)) for e in env_names)
+        proc_env = any(bool(os.getenv(e, "").strip()) for e in env_names)
+        active_key, active_src = self.get_key(v, include_env=True)
+        return {
+            "vendor": v,
+            "configured": bool(active_key),
+            "active_source": active_src,
+            "sources": {
+                "wincred_chief": wincred_chief,
+                "wincred_legacy": wincred_legacy,
+                "dpapi": dpapi_present,
+                "process_env": proc_env,
+            },
+        }
+
     def replace_key_verified(
         self,
         vendor: str,
@@ -315,7 +358,7 @@ class SecretVault:
     ) -> dict[str, Any]:
         """Validate `new_key` first; overwrite previous key ONLY if validation succeeds."""
         v = _canonical_vendor(vendor)
-        clean = str(new_key or "").strip()
+        clean = sanitize_api_key_input(new_key)
         ok_fmt, fmt_err = validate_api_key_format(clean)
         if not ok_fmt:
             return {

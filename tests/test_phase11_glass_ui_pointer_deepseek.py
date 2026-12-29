@@ -130,7 +130,7 @@ class TestPhase11GlassUIPointerDeepSeek(unittest.TestCase):
         self.assertEqual(pos_clamped, (3840 - 96, 0))
 
     def test_02_custom_3d_glass_icon_collection_all_24_svgs_no_emojis(self) -> None:
-        self.assertEqual(len(REQUIRED_ICON_NAMES), 24)
+        self.assertEqual(len(REQUIRED_ICON_NAMES), 30)
         for name in REQUIRED_ICON_NAMES:
             self.assertIn(name, GLASS_ICONS)
             svg = get_icon_svg(name, size=22)
@@ -344,7 +344,7 @@ class TestPhase11GlassUIPointerDeepSeek(unittest.TestCase):
 
                 st_i, raw_i = _get("/v1/chief/icons")
                 self.assertEqual(st_i, 200)
-                self.assertEqual(len(json.loads(raw_i)["icons"]), 24)
+                self.assertEqual(len(json.loads(raw_i)["icons"]), 30)
 
                 # Save key via HTTP -> backend stores securely; status endpoint never exposes key
                 fake_key = "sk-" + "httpvault0000111122223333"

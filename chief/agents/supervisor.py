@@ -65,9 +65,14 @@ class SpecialistProfile:
 DEFAULT_SPECIALISTS: dict[str, SpecialistProfile] = {
     "research": SpecialistProfile("research", frozenset({"observe_desktop", "browser_extract_cited", "extract_web_value", "read_workspace_doc", "write_workspace_doc"})),
     "browser": SpecialistProfile("browser", frozenset({"observe_desktop", "browser_extract_cited", "extract_web_value", "open_target"})),
-    "files": SpecialistProfile("files", frozenset({"read_workspace_doc", "write_workspace_doc", "read_spreadsheet_cell", "write_spreadsheet_cell"})),
+    "files": SpecialistProfile("files", frozenset({"read_workspace_doc", "write_workspace_doc", "read_spreadsheet_cell", "write_spreadsheet_cell", "office_inspect_quality"})),
     "coding": SpecialistProfile("coding", frozenset({"read_workspace_doc", "write_workspace_doc", "observe_desktop"})),
-    "planner": SpecialistProfile("planner", frozenset({"observe_desktop", "verify_postcondition"})),
+    "word": SpecialistProfile("word", frozenset({"read_workspace_doc", "write_workspace_doc", "office_create_word", "office_inspect_quality"})),
+    "excel": SpecialistProfile("excel", frozenset({"read_workspace_doc", "read_spreadsheet_cell", "write_spreadsheet_cell", "office_create_excel", "office_inspect_quality"})),
+    "powerpoint": SpecialistProfile("powerpoint", frozenset({"read_workspace_doc", "office_create_pptx", "office_inspect_quality"})),
+    "data_analyst": SpecialistProfile("data_analyst", frozenset({"read_workspace_doc", "read_spreadsheet_cell", "write_spreadsheet_cell", "office_create_excel", "office_inspect_quality"})),
+    "desktop_control": SpecialistProfile("desktop_control", frozenset({"observe_desktop", "invoke_uia", "set_value", "toggle_uia", "select_uia_item", "click_element", "type_text", "press_key", "scroll_view", "drag_path", "open_target", "open_settings", "arrange_window", "restore_window", "system_control", "verify_postcondition"})),
+    "planner": SpecialistProfile("planner", frozenset({"observe_desktop", "verify_postcondition", "inspect_digital_twin"})),
 }
 
 

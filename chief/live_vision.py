@@ -505,3 +505,39 @@ def explain_visual_transition(prev_bundle: PerceptionBundle | None, cur_bundle: 
             return VisualTransition("loading", diff, "Screen appears to be loading updated content.")
         return VisualTransition("layout_shift", diff, f"Partial UI update ({diff * 100:.1f}% changed).")
     return VisualTransition("no_visible_change", diff, "No meaningful visual change detected.")
+
+
+class TemporalScreenTracker:
+    """Tracks a sequence of observations to detect loading states, popups, app errors & causal transitions."""
+
+    _ERROR_WORDS = ("not responding", "stopped working", "exception", "fatal error", "failed to", "error code")
+    _LOADING_WORDS = ("loading", "please wait", "installing", "buffering", "connecting", "working on it")
+
+    def __init__(self, *, maxlen: int = 12) -> None:
+        self._history: deque[PerceptionBundle] = deque(maxlen=max(3, int(maxlen)))
+        self._events: deque[dict[str, Any]] = deque(maxlen=40)
+
+    def push(self, bundle: PerceptionBundle, *, last_action: str = "") -> dict[str, Any]:
+        prev = self._history[-1] if self._history else None
+        self._history.append(bundle)
+        tr = explain_visual_transition(prev, bundle)
+        vis_low = (bundle.window.title + " " + (bundle.state.visible_text or "")[:1200]).lower()
+        is_error = any(w in vis_low for w in self._ERROR_WORDS)
+        is_loading = any(w in vis_low for w in self._LOADING_WORDS) or (tr.kind == "loading")
+        is_popup = bool(bundle.window.is_modal_dialog)
+        entry = {
+            "transition": tr.kind,
+            "diff_ratio": tr.diff_ratio,
+            "explanation": tr.explanation,
+            "caused_by": last_action or "external_event",
+            "is_loading": is_loading,
+            "is_popup": is_popup,
+            "is_app_error": is_error,
+            "window": bundle.window.title,
+            "timestamp": time.time(),
+        }
+        self._events.append(entry)
+        return entry
+
+    def recent_events(self, limit: int = 10) -> list[dict[str, Any]]:
+        return list(self._events)[-max(1, int(limit)) :]

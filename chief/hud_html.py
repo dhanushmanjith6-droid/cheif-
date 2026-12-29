@@ -20,33 +20,47 @@ HUD_HTML = r"""<!doctype html>
 <title>Chief</title>
 <style>
 :root{
-  --acc:#22d3ee;
-  --acc2:#a855f7;
-  --bg:#060711;
-  --panel:linear-gradient(145deg,rgba(25,24,38,.78),rgba(44,38,74,.68));
-  --line:rgba(196,181,253,.24);
-  --text:#f1f5f9;
-  --muted:#a1a1b5;
-  /* Legacy Ultron Red theme swatch retained as optional accent (#ff2a1f) */
+  --acc:#79bfed;
+  --acc2:#7c87dc;
+  --bg:#0f1d36;
+  --panel:linear-gradient(145deg,rgba(22,46,84,.62),rgba(44,42,92,.48));
+  --line:rgba(121,191,237,.34);
+  --text:#eef6ff;
+  --muted:#9eb7d8;
+  /* Legacy accent presets preserved: cyan #22d3ee, Ultron Red #ff2a1f */
 }
 *{box-sizing:border-box}
-html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000;color:var(--text)}
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#070e1d;color:var(--text)}
 .jv{
   position:fixed;inset:0;display:flex;flex-direction:column;overflow:hidden;color:var(--text);
-  background:radial-gradient(ellipse at 25% 18%,color-mix(in srgb,var(--acc) 18%,#091229) 0%,transparent 48%),radial-gradient(ellipse at 82% 82%,color-mix(in srgb,var(--acc2) 18%,#0d0c24) 0%,var(--bg) 60%,#03060d 100%);
+  background:
+    radial-gradient(ellipse at 22% 18%,rgba(121,191,237,.22) 0%,transparent 48%),
+    radial-gradient(ellipse at 82% 82%,rgba(124,135,220,.24) 0%,transparent 50%),
+    radial-gradient(ellipse at 52% 52%,rgba(32,74,130,.36) 0%,var(--bg) 58%,#070e1d 100%);
   font:15px/1.5 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;
   -webkit-font-smoothing:antialiased;
 }
 .jv-grid{
   position:absolute;inset:0;pointer-events:none;
   background-image:
+    radial-gradient(rgba(224,242,255,.55) 1px,transparent 1px),
+    radial-gradient(rgba(121,191,237,.32) 1px,transparent 1px),
     linear-gradient(color-mix(in srgb,var(--acc) 6%,transparent) 1px,transparent 1px),
     linear-gradient(90deg,color-mix(in srgb,var(--acc) 6%,transparent) 1px,transparent 1px);
-  background-size:56px 56px;
-  mask-image:radial-gradient(ellipse at center,#000 25%,transparent 75%);
-  -webkit-mask-image:radial-gradient(ellipse at center,#000 25%,transparent 75%);
+  background-size:140px 140px,86px 86px,56px 56px,56px 56px;
+  background-position:12px 24px,48px 18px,0 0,0 0;
+  opacity:.72;
 }
-.jv-top{position:relative;display:flex;justify-content:space-between;align-items:center;padding:16px 24px 10px}
+.jv-top{
+  position:relative;display:flex;justify-content:space-between;align-items:center;
+  margin:12px 24px 6px;padding:10px 20px;border-radius:18px;
+  border:1px solid rgba(121,191,237,.38);
+  background:linear-gradient(125deg,rgba(20,42,78,.72) 0%,rgba(16,32,62,.62) 55%,rgba(54,48,108,.62) 100%);
+  backdrop-filter:blur(18px) saturate(145%);-webkit-backdrop-filter:blur(18px) saturate(145%);
+  box-shadow:inset 0 1px 0 rgba(224,242,255,.22),0 10px 28px rgba(4,12,28,.45);
+}
+.jv-brand-wrap{display:flex;align-items:center;gap:12px}
+.jv-selen-mark{filter:drop-shadow(0 0 10px rgba(121,191,237,.7))}
 .jv-brand{
   font:600 21px/1 "Cascadia Mono",Consolas,ui-monospace,monospace;
   letter-spacing:.44em;color:var(--acc);
@@ -189,11 +203,15 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
 .jv-screen-ind.on{display:inline-flex}
 
 .jv-bar{
-  position:relative;display:flex;gap:10px;align-items:center;
-  width:min(820px,calc(100% - 32px));margin:6px auto 18px;padding:7px;
-  border:1px solid var(--line);border-radius:16px;background:var(--panel);
-  backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+  position:relative;overflow:hidden;display:flex;gap:10px;align-items:center;
+  width:min(860px,calc(100% - 32px));margin:6px auto 16px;padding:8px 10px;
+  border:1px solid rgba(121,191,237,.40);border-radius:18px;
+  background:linear-gradient(125deg,rgba(20,44,82,.68),rgba(46,44,102,.56));
+  backdrop-filter:blur(18px) saturate(145%);-webkit-backdrop-filter:blur(18px) saturate(145%);
+  box-shadow:inset 0 1px 0 rgba(224,242,255,.2),0 12px 32px rgba(4,12,28,.48);
 }
+.jv-dock-wave{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;opacity:.55}
+.jv-bar>*:not(.jv-dock-wave){position:relative;z-index:1}
 .jv-bar:focus-within{border-color:var(--acc);box-shadow:0 0 18px color-mix(in srgb,var(--acc) 22%,transparent)}
 .jv-bar input{flex:1;min-width:0;height:42px;padding:0 12px;border:0;background:transparent;color:var(--text);font:15.5px/1 inherit}
 .jv-bar input::placeholder{color:var(--muted)}
@@ -247,6 +265,9 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
   .jv-log{order:2;max-height:30vh}
   .jv-core{width:min(64vw,42vh)}
 }
+@media (prefers-reduced-motion:reduce){
+  .jv-rings g,.jv-spin,.jv-dot,.jv-bar,.jv-panel{animation:none!important;transition:none!important}
+}
 </style>
 </head>
 <body>
@@ -254,9 +275,16 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
   <div class="jv-grid" aria-hidden="true"></div>
 
   <header class="jv-top">
-    <div>
-      <div class="jv-brand">C·H·I·E·F</div>
-      <div class="jv-sub" id="subline">Neural interface · online</div>
+    <div class="jv-brand-wrap">
+      <svg class="jv-selen-mark" width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <defs><linearGradient id="slg" x1="0" y1="0" x2="32" y2="32"><stop offset="0%" stop-color="#e0f4ff"/><stop offset="55%" stop-color="#79bfed"/><stop offset="100%" stop-color="#7c87dc"/></linearGradient></defs>
+        <path d="M18.5 5C11.5 5 8 10 14 14.5C20 19 23.5 23 14.5 27C22.5 27 25 21 19 16.5C13 12 10.5 8 18.5 5Z" fill="url(#slg)"/>
+        <path d="M12 7C8 10.5 8.5 14 13 17.5C17.5 21 18.5 24 13 26.5" stroke="#eef6ff" stroke-opacity=".65" stroke-width="1.3" stroke-linecap="round"/>
+      </svg>
+      <div>
+        <div class="jv-brand">C·H·I·E·F</div>
+        <div class="jv-sub" id="subline">Neural interface · online</div>
+      </div>
     </div>
     <div class="jv-top-right">
       <div id="screen-indicator" class="jv-screen-ind" title="Screen observation active (privacy masks enforced)">● Screen Active</div>
@@ -264,31 +292,34 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
         <span id="clk-time">--:--</span>
         <small id="clk-date">---</small>
       </div>
-      <button class="jv-icon" id="btn-glass-menu" title="Compact Glass Menu" onclick="fetch('/v1/chief/open_menu',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})">◈</button>
-      <button class="jv-icon danger" id="btn-stop-top" title="Emergency Stop (2×Esc)">■</button>
-      <button class="jv-icon" id="btn-actions" title="Activity log">☰</button>
-      <button class="jv-icon" id="btn-glass-settings" title="DeepSeek &amp; Glass Settings" onclick="fetch('/v1/chief/open_settings',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})">⚙</button>
+      <button class="jv-icon" id="btn-glass-menu" title="Compact Glass Menu" aria-label="Open Compact Glass Menu" onclick="fetch('/v1/chief/open_menu',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})">◈</button>
+      <button class="jv-icon danger" id="btn-stop-top" title="Emergency Stop (2×Esc)" aria-label="Emergency Stop">■</button>
+      <button class="jv-icon" id="btn-actions" title="Activity log" aria-label="Open Activity Log">☰</button>
+      <button class="jv-icon" id="btn-glass-settings" title="DeepSeek &amp; Glass Settings" aria-label="Open Settings" onclick="fetch('/v1/chief/open_settings',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})">⚙</button>
       <button class="jv-icon" id="btn-settings" title="Quick Drawer" style="display:none">⚙</button>
     </div>
   </header>
 
   <main class="jv-stage">
-    <aside class="jv-panel jv-log">
+    <aside class="jv-panel jv-log" role="region" aria-label="Conversation transcript and quick actions">
       <h2>Transcript <span id="mode-badge" style="color:var(--muted);letter-spacing:.16em">DRIVE</span></h2>
       <div class="jv-chips">
         <button class="jv-chip" data-cmd="explain the content on my screen">Explain</button>
+        <button class="jv-chip" data-cmd="research electric cars">Research</button>
+        <button class="jv-chip" data-cmd="create a powerpoint presentation">PowerPoint</button>
+        <button class="jv-chip" data-cmd="create an excel dashboard">Excel</button>
+        <button class="jv-chip" data-cmd="create a word report">Word</button>
         <button class="jv-chip" data-cmd="open paint 3d and draw a 3d cube">3D Paint</button>
         <button class="jv-chip" data-cmd="open whatsapp">WhatsApp</button>
         <button class="jv-chip" data-cmd="open spotify">Spotify</button>
         <button class="jv-chip" data-cmd="compose email">Mail</button>
+        <button class="jv-chip" data-cmd="show my calendar">Calendar</button>
         <button class="jv-chip" data-cmd="increase volume">Vol +</button>
         <button class="jv-chip" data-cmd="decrease volume">Vol -</button>
-        <button class="jv-chip" data-cmd="mute">Mute</button>
         <button class="jv-chip" data-cmd="increase brightness">Bright +</button>
-        <button class="jv-chip" data-cmd="decrease brightness">Bright -</button>
         <button class="jv-chip" data-cmd="what's the weather">Weather</button>
       </div>
-      <div id="log-body" class="jv-log-body">
+      <div id="log-body" class="jv-log-body" role="log" aria-live="polite" aria-label="Live transcript">
         <p class="jv-hint">Say "Chief" (or speak any command directly), tap the glowing core, or type below.</p>
       </div>
       <div id="art-box" class="jv-art-box">
@@ -303,7 +334,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
     </aside>
 
     <div class="jv-core-wrap">
-      <button class="jv-core" id="btn-core" title="Tap or press Space: Toggle mic / Interrupt">
+      <button class="jv-core" id="btn-core" title="Tap or press Space: Toggle mic / Interrupt" aria-label="Toggle microphone or interrupt Chief">
         <svg viewBox="0 0 400 400" class="jv-rings" aria-hidden="true">
           <g class="r1"><circle cx="200" cy="200" r="192" stroke-width="9" stroke-dasharray="1.4 5.3" opacity=".55" /></g>
           <g class="r1"><circle cx="200" cy="200" r="192" stroke-width="16" stroke-dasharray="2.5 98" /></g>
@@ -316,11 +347,11 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
         </svg>
         <canvas id="sphere" class="jv-canvas"></canvas>
       </button>
-      <div class="jv-status">
+      <div class="jv-status" role="status" aria-live="polite">
         <span class="jv-dot"></span>
         <span id="status-txt">STANDBY</span>
       </div>
-      <p class="jv-live" id="live-heard"></p>
+      <p class="jv-live" id="live-heard" aria-live="polite"></p>
     </div>
 
     <aside class="jv-panel jv-sys">
@@ -358,9 +389,14 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
   </main>
 
   <form class="jv-bar" id="cmd-form">
-    <button type="button" class="jv-mic on" id="btn-mic" title="Toggle Microphone / Interrupt">🎙</button>
-    <input id="cmd-input" type="text" placeholder="Say 'Chief…' or type any command (e.g. open whatsapp, draw 3d cube, weather)…" autocomplete="off" />
-    <button type="submit" class="jv-icon" id="btn-send" title="Send">➤</button>
+    <svg class="jv-dock-wave" viewBox="0 0 860 64" preserveAspectRatio="none" aria-hidden="true">
+      <defs><linearGradient id="dwg" x1="0" y1="0" x2="860" y2="0"><stop offset="0%" stop-color="#79bfed" stop-opacity=".1"/><stop offset="35%" stop-color="#79bfed" stop-opacity=".65"/><stop offset="70%" stop-color="#7c87dc" stop-opacity=".65"/><stop offset="100%" stop-color="#7c87dc" stop-opacity=".1"/></linearGradient></defs>
+      <path d="M0 38 Q 110 12, 220 36 T 440 34 T 660 32 T 860 36" fill="none" stroke="url(#dwg)" stroke-width="2"/>
+      <path d="M0 44 Q 130 56, 260 32 T 520 38 T 780 28 T 860 40" fill="none" stroke="#7c87dc" stroke-opacity=".35" stroke-width="1.4"/>
+    </svg>
+    <button type="button" class="jv-mic on" id="btn-mic" title="Toggle Microphone / Interrupt" aria-label="Toggle microphone">🎙</button>
+    <input id="cmd-input" type="text" aria-label="Command input" placeholder="Say 'Chief…' or type any command (e.g. open whatsapp, draw 3d cube, weather)…" autocomplete="off" />
+    <button type="submit" class="jv-icon" id="btn-send" title="Send" aria-label="Send command">➤</button>
   </form>
 
   <div class="jv-scrim" id="scrim-actions">
@@ -415,9 +451,10 @@ html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#
 <script>
 (() => {
   const ACCENTS = {
-    ultron:  { label: 'Ultron red', c: '#ff2a1f' },
-    neon:    { label: 'Neon blue',  c: '#2f9bff' },
-    arc:     { label: 'Arc cyan',   c: '#3ee6ff' },
+    selen:   { label: 'Selen glass', c: '#79bfed' },
+    ultron:  { label: 'Ultron red',  c: '#ff2a1f' },
+    neon:    { label: 'Neon blue',   c: '#2f9bff' },
+    arc:     { label: 'Arc cyan',    c: '#3ee6ff' },
     crimson: { label: 'Crimson',    c: '#ff4d5e' },
     gold:    { label: 'Gold',       c: '#ffc247' },
     emerald: { label: 'Emerald',    c: '#3dffa8' },

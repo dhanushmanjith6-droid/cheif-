@@ -32,7 +32,7 @@ from typing import Any, Callable, Iterator
 
 from PIL import Image
 
-from .secret_vault import _wincred_read, get_default_vault
+from .secret_vault import _wincred_read, get_default_vault, sanitize_api_key_input
 from .storage import redact_secrets
 
 _HTTP_CLIENT_LOCK = threading.Lock()
@@ -118,6 +118,8 @@ class ModelCapabilities:
 
 PROVIDER_MODELS: tuple[str, ...] = (
     "deepseek:deepseek-chat",
+    "deepseek:deepseek-flash",
+    "deepseek:deepseek-v4-pro",
     "deepseek:deepseek-reasoner",
     "gemini:gemini-3.5-flash-lite",
     "gemini:gemini-3-flash-preview",
@@ -140,6 +142,8 @@ PROVIDER_MODELS: tuple[str, ...] = (
 
 MODEL_CAPABILITIES: dict[str, ModelCapabilities] = {
     "deepseek:deepseek-chat": ModelCapabilities("deepseek", "deepseek-chat", "DeepSeek Chat (V3)", text=True, vision=False, tools=True, reasoning=False, streaming=True, supports_temperature=True, context_window=64000),
+    "deepseek:deepseek-flash": ModelCapabilities("deepseek", "deepseek-flash", "DeepSeek V4.1 Flash", text=True, vision=True, tools=True, reasoning=False, streaming=True, supports_temperature=True, context_window=1048576),
+    "deepseek:deepseek-v4-pro": ModelCapabilities("deepseek", "deepseek-v4-pro", "DeepSeek V4 Pro", text=True, vision=False, tools=True, reasoning=True, streaming=True, supports_temperature=False, context_window=1048576),
     "deepseek:deepseek-reasoner": ModelCapabilities("deepseek", "deepseek-reasoner", "DeepSeek Reasoner (R1)", text=True, vision=False, tools=True, reasoning=True, streaming=True, supports_temperature=False, context_window=64000),
     "gemini:gemini-3.5-flash-lite": ModelCapabilities("gemini", "gemini-3.5-flash-lite", "Gemini 3.5 Flash Lite", text=True, vision=True, tools=True, reasoning=False, streaming=True, supports_temperature=True, context_window=1048576),
     "gemini:gemini-3-flash-preview": ModelCapabilities("gemini", "gemini-3-flash-preview", "Gemini 3 Flash Preview", text=True, vision=True, tools=True, reasoning=True, streaming=True, supports_temperature=True, context_window=1048576),
@@ -247,18 +251,20 @@ def get_model_capabilities(spec: str) -> ModelCapabilities:
         return MODEL_CAPABILITIES[key]
     low = model.lower()
     if vendor == "deepseek":
-        is_reason = "reasoner" in low or "r1" in low
+        is_reason = any(tok in low for tok in ("reasoner", "r1", "v4-pro"))
+        has_vis = any(tok in low for tok in ("flash", "vision", "vl"))
+        ctx = 1048576 if any(tok in low for tok in ("v4", "flash")) else 64000
         return ModelCapabilities(
             provider="deepseek",
             model=model,
             display_name=f"DeepSeek ({model})",
             text=True,
-            vision=False,  # Official DeepSeek Chat / Reasoner endpoints are text/code/tools; never assume vision!
+            vision=has_vis,
             tools=True,
             reasoning=is_reason,
             streaming=True,
             supports_temperature=not is_reason,
-            context_window=64000,
+            context_window=ctx,
         )
     has_vis = any(tok in low for tok in ("vl", "vision", "gpt-4o", "gpt-4.1", "gemini", "claude-"))
     is_reason = any(tok in low for tok in ("reason", "r1", "o1", "o3", "o4", "thinking"))
@@ -423,10 +429,22 @@ def is_quota_or_transient_error(exc: BaseException) -> bool:
     return any(
         m in low
         for m in (
-            "400", "401", "403", "404", "429", "500", "503", "504",
+            "400", "401", "402", "403", "404", "429", "500", "503", "504",
             "not found", "not_found", "invalid_argument", "api_key_invalid", "permission_denied",
-            "resource_exhausted", "insufficient_quota", "credit_balance_exhausted",
+            "resource_exhausted", "insufficient_quota", "insufficient balance", "insufficient_balance",
+            "credit_balance_exhausted", "not configured",
             "unavailable", "overloaded", "timed out", "timeout", "limit: 0",
+        )
+    )
+
+
+def _is_vendor_auth_or_billing_error(exc: BaseException) -> bool:
+    low = str(exc).lower()
+    return any(
+        m in low
+        for m in (
+            "401", "402", "authentication_error", "api_key_invalid",
+            "insufficient_balance", "insufficient balance", "not configured",
         )
     )
 
@@ -436,7 +454,9 @@ def build_failover_chain(preferred: str, *, require_vision: bool = False) -> lis
     first = f"{v}:{m}"
     candidates: list[str] = [first]
     if not require_vision and resolve_key("deepseek")[0]:
-        candidates.extend(("deepseek:deepseek-chat", "deepseek:deepseek-reasoner"))
+        candidates.extend(("deepseek:deepseek-chat", "deepseek:deepseek-flash", "deepseek:deepseek-v4-pro", "deepseek:deepseek-reasoner"))
+    elif require_vision and resolve_key("deepseek")[0]:
+        candidates.append("deepseek:deepseek-flash")
     if resolve_key("gemini")[0]:
         candidates.extend(GEMINI_FALLBACK_CHAIN)
     if resolve_key("openai")[0]:
@@ -855,7 +875,11 @@ def call_with_failover(
             "No vision-capable model is configured for screenshot analysis. Add Gemini, OpenAI, Anthropic, or Ollama VL."
         )
     last_exc: BaseException | None = None
+    failed_vendors: set[str] = set()
     for idx, spec in enumerate(chain):
+        vendor = normalize_spec(spec)[0]
+        if vendor in failed_vendors:
+            continue
         try:
             out = call_model(
                 spec,
@@ -873,9 +897,12 @@ def call_with_failover(
             return out, spec
         except Exception as exc:
             last_exc = exc
-            if is_quota_or_transient_error(exc) and idx + 1 < len(chain):
+            if _is_vendor_auth_or_billing_error(exc):
+                failed_vendors.add(vendor)
+            next_spec = next((c for c in chain[idx + 1 :] if normalize_spec(c)[0] not in failed_vendors), None)
+            if is_quota_or_transient_error(exc) and next_spec is not None:
                 if on_switch:
-                    on_switch(spec, chain[idx + 1], str(exc)[:100])
+                    on_switch(spec, next_spec, str(exc)[:100])
                 continue
             raise
     if last_exc is not None:
@@ -897,8 +924,11 @@ def stream_actions_with_failover(
     if not chain:
         raise VisionCapabilityError("No vision-capable model is configured for streaming screen analysis.")
     last_exc: BaseException | None = None
+    failed_vendors: set[str] = set()
     for idx, spec in enumerate(chain):
         vendor, model = normalize_spec(spec)
+        if vendor in failed_vendors:
+            continue
         emitted_any = False
         try:
             if vendor == "gemini":
@@ -926,7 +956,10 @@ def stream_actions_with_failover(
             return
         except Exception as exc:
             last_exc = exc
-            if not emitted_any and is_quota_or_transient_error(exc) and idx + 1 < len(chain):
+            if _is_vendor_auth_or_billing_error(exc):
+                failed_vendors.add(vendor)
+            has_next = any(normalize_spec(c)[0] not in failed_vendors for c in chain[idx + 1 :])
+            if not emitted_any and is_quota_or_transient_error(exc) and has_next:
                 continue
             raise
     if last_exc is not None:
@@ -1034,7 +1067,11 @@ def test_provider_connection(
             "error": "",
         }
 
-    key = api_key.strip() if api_key else resolve_key(v, vault=vault)[0]
+    typed_key = sanitize_api_key_input(api_key)
+    if typed_key:
+        key, key_source = typed_key, "typed input"
+    else:
+        key, key_source = resolve_key(v, vault=vault)
     if v in ("deepseek", "openai", "anthropic", "gemini", "openrouter") and not key:
         return {
             "ok": False,
@@ -1055,17 +1092,48 @@ def test_provider_connection(
     ok = bool(disc.get("ok"))
     model_avail = (chosen_model in avail_ids) if (ok and avail_ids) else ok
     err = redact_secrets(str(disc.get("error") or ""), extra=(key,))
+    suggested_model = ""
+    is_auth_err = (not ok) and ("401" in err or "authentication" in err.lower() or "api_key_invalid" in err.lower())
+    is_billing_err = (not ok) and ("402" in err or "insufficient balance" in err.lower() or "insufficient_balance" in err.lower())
     if ok and not model_avail:
-        err = f"Connected, but model '{chosen_model}' was not listed by {v}."
+        alias_map = {
+            "deepseek-chat": ("deepseek-flash", "deepseek-v4-pro"),
+            "deepseek-reasoner": ("deepseek-v4-pro", "deepseek-flash"),
+        }
+        suggested_model = next((a for a in alias_map.get(chosen_model, ()) if a in avail_ids), avail_ids[0] if avail_ids else "")
+        sample = ", ".join(avail_ids[:8])
+        err = (
+            f"Connected, but model '{chosen_model}' was not listed by {v}. "
+            f"Available models: {sample or 'none'}. "
+            + (f"Select '{suggested_model}' in Active Model." if suggested_model else "Click 'Discover Models' to refresh.")
+        )
+    elif is_auth_err:
+        err = (
+            f"{err} [Key source: {key_source}. Click 'Remove API Key' to clear a stale saved key, "
+            "paste a fresh valid key and click 'Save API Key', or switch API Provider to Gemini.]"
+        )
+    elif is_billing_err:
+        err = f"{err} [Key source: {key_source}. DeepSeek API account has zero credit balance — top up or switch to Gemini.]"
     _record_telemetry(v, chosen_model, latency_ms=latency_ms, ok=ok, error=err)
+    status_str = (
+        "connected"
+        if (ok and model_avail)
+        else (
+            "model_unavailable"
+            if ok
+            else ("auth_error" if is_auth_err else ("billing_error" if is_billing_err else "error"))
+        )
+    )
     return {
         "ok": ok and model_avail,
         "vendor": v,
         "base_url": disc.get("base_url") or target_base,
-        "status": "connected" if (ok and model_avail) else ("model_unavailable" if ok else "error"),
+        "status": status_str,
+        "key_source": key_source,
         "latency_ms": latency_ms,
         "available_models": avail_ids,
         "model_available": model_avail,
+        "suggested_model": suggested_model,
         "active_model": chosen_model,
         "active_capabilities": caps.to_dict(),
         "error": err,

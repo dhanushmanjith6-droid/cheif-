@@ -42,6 +42,12 @@ REQUIRED_ICON_NAMES: tuple[str, ...] = (
     "api_config",
     "model_selector",
     "api_status",
+    "word",
+    "excel",
+    "powerpoint",
+    "research",
+    "calendar",
+    "tasks",
 )
 
 # Inner SVG vector primitives crafted inside a 24x24 glass tile frame.
@@ -189,6 +195,39 @@ _ICON_BODY: dict[str, tuple[str, str]] = {
         '<circle cx="12" cy="12" r="3.2" fill="#e0faff" stroke="#22d3ee" stroke-width="1.2"/>'
         '<path d="M6.8 17.2a7.3 7.3 0 0 1 0-10.4M17.2 6.8a7.3 7.3 0 0 1 0 10.4" fill="none" stroke="url(#{p}g_ok)" stroke-width="1.4" stroke-linecap="round"/>'
         '<path d="M9.1 14.9a4.1 4.1 0 0 1 0-5.8M14.9 9.1a4.1 4.1 0 0 1 0 5.8" fill="none" stroke="#67e8f9" stroke-width="1.3" stroke-linecap="round"/>',
+    ),
+    "word": (
+        "g_main",
+        '<rect x="4" y="3.5" width="16" height="17" rx="3" fill="url(#{p}g_main)" fill-opacity=".22" stroke="#79bfed" stroke-width="1.3"/>'
+        '<path d="M7.5 8.5l1.6 7 2.9-5.2 2.9 5.2 1.6-7" fill="none" stroke="#eef6ff" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>',
+    ),
+    "excel": (
+        "g_ok",
+        '<rect x="4" y="3.5" width="16" height="17" rx="3" fill="url(#{p}g_ok)" fill-opacity=".18" stroke="#65b2e3" stroke-width="1.3"/>'
+        '<path d="M8.5 8.2l7 7.6M15.5 8.2l-7 7.6" fill="none" stroke="#d1fae5" stroke-width="1.5" stroke-linecap="round"/>'
+        '<path d="M4.5 12h15" stroke="#79bfed" stroke-opacity=".35" stroke-width="1"/>',
+    ),
+    "powerpoint": (
+        "g_warn",
+        '<rect x="4" y="3.5" width="16" height="17" rx="3" fill="url(#{p}g_warn)" fill-opacity=".20" stroke="#7c87dc" stroke-width="1.3"/>'
+        '<path d="M9.5 16V8h3.3a2.4 2.4 0 0 1 0 4.8H9.5" fill="none" stroke="#fde68a" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>',
+    ),
+    "research": (
+        "g_main",
+        '<circle cx="10.5" cy="10.5" r="5.6" fill="url(#{p}g_main)" fill-opacity=".20" stroke="#79bfed" stroke-width="1.4"/>'
+        '<path d="M14.8 14.8l4.8 4.8" stroke="#7c87dc" stroke-width="1.8" stroke-linecap="round"/>'
+        '<path d="M8.5 9.2h4" stroke="#eef6ff" stroke-opacity=".65" stroke-width="1" stroke-linecap="round"/>',
+    ),
+    "calendar": (
+        "g_main",
+        '<rect x="3.5" y="5" width="17" height="15.5" rx="3" fill="url(#{p}g_main)" fill-opacity=".20" stroke="#79bfed" stroke-width="1.3"/>'
+        '<path d="M3.5 9.5h17M8 3.2v3.2M16 3.2v3.2" stroke="#eef6ff" stroke-width="1.3" stroke-linecap="round"/>'
+        '<circle cx="9" cy="14" r="1.2" fill="#79bfed"/><circle cx="15" cy="14" r="1.2" fill="#7c87dc"/>',
+    ),
+    "tasks": (
+        "g_main",
+        '<rect x="4" y="4" width="16" height="16" rx="3.2" fill="url(#{p}g_main)" fill-opacity=".20" stroke="#79bfed" stroke-width="1.3"/>'
+        '<path d="M7.8 9.2l1.6 1.6 2.8-2.8M13.8 9.6h2.6M7.8 14.8l1.6 1.6 2.8-2.8M13.8 15.2h2.6" fill="none" stroke="#eef6ff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>',
     ),
 }
 

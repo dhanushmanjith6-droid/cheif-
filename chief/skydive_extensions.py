@@ -362,13 +362,71 @@ class ScheduledWorkflowJob:
 
 
 class WorkflowScheduler:
-    """Cooperative scheduler for preview-authorized semantic macros (`A17` + `StopController` safe)."""
+    """Unified persistent & cooperative scheduler for preview-authorized workflows (`A17` + `StopController` safe)."""
 
-    def __init__(self, macro_recorder: MacroRecorder, orchestrator: ClosedLoopOrchestrator) -> None:
+    def __init__(
+        self,
+        macro_recorder: MacroRecorder,
+        orchestrator: ClosedLoopOrchestrator,
+        *,
+        state_path: Path | None = None,
+    ) -> None:
         self.macros = macro_recorder
         self.orchestrator = orchestrator
+        self.state_path = Path(state_path) if state_path is not None else None
         self._lock = threading.Lock()
         self._jobs: dict[str, ScheduledWorkflowJob] = {}
+        self._event_triggers: list[dict[str, Any]] = []
+        self._loop_stop = threading.Event()
+        self._loop_thread: threading.Thread | None = None
+        if self.state_path is not None:
+            self._load_state()
+
+    def _load_state(self) -> None:
+        if self.state_path is None or not self.state_path.is_file():
+            return
+        try:
+            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
+            for item in raw.get("jobs") or []:
+                jid = str(item.get("job_id") or "")
+                if not jid:
+                    continue
+                self._jobs[jid] = ScheduledWorkflowJob(
+                    job_id=jid,
+                    macro_name=str(item.get("macro_name") or ""),
+                    variables=dict(item.get("variables") or {}),
+                    next_run_monotonic=float(item.get("next_run_monotonic") or time.monotonic()),
+                    interval_s=float(item.get("interval_s") or 0.0),
+                    enabled=bool(item.get("enabled", True)),
+                    runs_completed=int(item.get("runs_completed") or 0),
+                    last_status=str(item.get("last_status") or "scheduled"),
+                )
+        except Exception:
+            pass
+
+    def _save_state_locked(self) -> None:
+        if self.state_path is None:
+            return
+        try:
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "jobs": [
+                    {
+                        "job_id": j.job_id,
+                        "macro_name": j.macro_name,
+                        "variables": j.variables,
+                        "next_run_monotonic": j.next_run_monotonic,
+                        "interval_s": j.interval_s,
+                        "enabled": j.enabled,
+                        "runs_completed": j.runs_completed,
+                        "last_status": j.last_status,
+                    }
+                    for j in self._jobs.values()
+                ]
+            }
+            self.state_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        except Exception:
+            pass
 
     def schedule(
         self,
@@ -390,11 +448,49 @@ class WorkflowScheduler:
         )
         with self._lock:
             self._jobs[job.job_id] = job
+            self._save_state_locked()
         return job
+
+    def register_event_trigger(self, trigger_kind: str, macro_name: str, *, config: dict[str, Any] | None = None) -> dict[str, Any]:
+        entry = {"kind": str(trigger_kind), "macro_name": str(macro_name), "config": dict(config or {})}
+        with self._lock:
+            self._event_triggers.append(entry)
+        return entry
+
+    def start_loop(self, *, poll_interval_s: float = 1.0, mode: str = "drive") -> None:
+        """Start the real background runtime scheduler loop (idempotent)."""
+        if self._loop_thread is not None and self._loop_thread.is_alive():
+            return
+        self._loop_stop.clear()
+        interval = max(0.2, float(poll_interval_s))
+
+        def _pump() -> None:
+            while not self._loop_stop.is_set():
+                try:
+                    self.tick(mode=mode)
+                except Exception:
+                    pass
+                self._loop_stop.wait(interval)
+
+        self._loop_thread = threading.Thread(target=_pump, daemon=True, name="chief-scheduler-loop")
+        self._loop_thread.start()
+
+    def stop_loop(self) -> None:
+        self._loop_stop.set()
+        t = self._loop_thread
+        if t is not None:
+            t.join(timeout=1.5)
+        self._loop_thread = None
+
+    def is_loop_running(self) -> bool:
+        return self._loop_thread is not None and self._loop_thread.is_alive()
 
     def cancel(self, job_id: str) -> bool:
         with self._lock:
-            return self._jobs.pop(str(job_id), None) is not None
+            removed = self._jobs.pop(str(job_id), None) is not None
+            if removed:
+                self._save_state_locked()
+            return removed
 
     def list_jobs(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -435,6 +531,7 @@ class WorkflowScheduler:
                     job.next_run_monotonic = ts + job.interval_s
                 else:
                     job.enabled = False
+                self._save_state_locked()
             outcomes.append((job.job_id, rep.status))
         return outcomes
 

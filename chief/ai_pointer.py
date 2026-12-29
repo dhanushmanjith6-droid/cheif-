@@ -46,8 +46,8 @@ def _hex_rgba(hex_color: str, alpha: int = 235) -> tuple[int, int, int, int]:
 @dataclass
 class AIPointerConfig:
     enabled: bool = True
-    color: str = "#22d3ee"
-    secondary_color: str = "#8b5cf6"
+    color: str = "#79bfed"
+    secondary_color: str = "#7c87dc"
     glow_intensity: float = 0.85
     click_effects: bool = True
     target_highlight: bool = True

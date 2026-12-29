@@ -133,8 +133,8 @@ _POSITIONAL_RE = re.compile(
 )
 
 _EXPLAIN_SCREEN_RE = re.compile(
-    r"\b(?:explain|describe|summarize|read|analyze|what(?:'s|\s+is|\s+are))\b.*"
-    r"\b(?:screen|page|window|showing|displayed|looking\s+at|on\s+my\s+screen|content)\b",
+    r"\b(?:explain|describe|summarize|read|analyze|see|look(?:\s+at)?|check|what(?:'s|\s+is|\s+are)|can\s+you\s+see)\b.*"
+    r"\b(?:screen|page|window|showing|displayed|looking\s+at|on\s+my\s+screen|content|this\s+(?:page|screen|window|error|video|song))\b",
     re.I,
 )
 
@@ -243,7 +243,11 @@ _CHAT_START_RE = re.compile(
     r"define\s+|meaning\s+of|give\s+me\s+(?:a|an|some)|suggest\s+|recommend\s+|compare\s+|translate\s+)\b",
     re.I,
 )
-_SCREEN_REF_RE = re.compile(r"\b(?:screen|page|window|tab|displayed|showing|here|this\s+(?:image|button|link|error))\b", re.I)
+_SCREEN_REF_RE = re.compile(
+    r"\b(?:screen|page|window|tab|displayed|showing|here|on\s+screen|on\s+my\s+screen|looking\s+at|"
+    r"this\s+(?:image|button|link|error|video|song|track|window|page|screen|item|app))\b",
+    re.I,
+)
 
 _COMPOUND_SPLIT_RE = re.compile(
     rf"(?:\s+(?:and\s+then|and\s+also|and|then|after\s+that|also|plus|next)\s+|;\s*|,\s+(?:(?:and|then|also)\s+)?)(?={_ACTION_VERB}\b)",
@@ -294,12 +298,48 @@ class PaintSpec:
 
 @dataclass(frozen=True)
 class RouteResult:
-    kind: str  # "instant" | "local_reply" | "uia_click" | "mail" | "chat" | "mode" | "stop" | "explain" | "paint" | "art" | "anime" | "refine" | "planner"
+    kind: str  # "instant" | "local_reply" | "uia_click" | "mail" | "office" | "multitask" | "task_control" | "chat" | "mode" | "stop" | "explain" | "paint" | "art" | "anime" | "refine" | "planner"
     actions: list[dict] = field(default_factory=list)
     mode: str | None = None
     paint: PaintSpec | None = None
     subject: str = ""
     hint: str = ""
+    intent_type: str = ""  # office_presentation | office_spreadsheet | office_document | desktop_app_launch | browser_navigation | image_generation | file_operation | research_task | multitask_parallel | task_control
+    slide_count: int = 0
+
+
+_NUM_WORDS: dict[str, int] = {
+    "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+    "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "fifteen": 15, "twenty": 20,
+}
+
+_TASK_CTRL_RE = re.compile(
+    r"^(?:(?:pause|resume|prioritize|cancel|stop)\s+(?:the\s+)?(?:research|excel|word|powerpoint|presentation|file\s+organization|task\b|all\s+tasks|current\s+task)|"
+    r"show\s+(?:my\s+)?running\s+tasks|continue\s+(?:with\s+)?(?:the\s+)?next\s+task|what\s+are\s+you\s+doing(?:\s+now)?)",
+    re.I,
+)
+
+_MULTITASK_WHILE_RE = re.compile(
+    r"\bwhile(?:\s+you)?\b",
+    re.I,
+)
+
+_OFFICE_COMPOUND_PREFIX_RE = re.compile(
+    r"^(?:open|launch|start)\s+(?:microsoft\s+|ms\s+)?(powerpoint|excel|word)(?:\s+desktop(?:\s+app)?)?\s+(?:and\s+(?:then\s+)?)?(.+)$",
+    re.I,
+)
+
+
+def extract_slide_count(text: str, default: int = 6) -> int:
+    """Parse requested slide count ('five-slide', '5 slides', '10-slide', etc.), clamped to 3..20."""
+    low = str(text or "").lower()
+    m_num = re.search(r"\b(\d{1,2})[\s-]+slides?\b", low)
+    if m_num:
+        return max(3, min(20, int(m_num.group(1))))
+    for word, val in _NUM_WORDS.items():
+        if re.search(rf"\b{word}[\s-]+slides?\b", low):
+            return max(3, min(20, val))
+    return default
 
 
 def normalize_command_text(text: str) -> str:
@@ -363,10 +403,20 @@ def resolve_youtube_watch_url(query: str, *, opener=None, timeout_s: float = 3.2
 
 
 def split_commands(text: str) -> list[str]:
-    """Split multi-command instructions into ordered steps, merging natural YouTube/Paint pairs."""
+    """Split multi-command instructions into ordered steps, preserving unified Office, multitask & task-control requests."""
     norm = normalize_command_text(text)
     if not norm:
         return []
+    # Keep parallel 'while' multitasking requests and multi-clause task-control chains intact for MultiTaskManager
+    if _MULTITASK_WHILE_RE.search(norm) and re.search(
+        r"\b(?:research|organiz|downloads|csv|excel|word|pdf|powerpoint|presentation|report|analyz|files?)\b",
+        norm,
+        re.I,
+    ):
+        return [norm]
+    if _TASK_CTRL_RE.match(norm):
+        return [norm]
+
     raw_parts = [p.strip(" ,.;") for p in _COMPOUND_SPLIT_RE.split(norm) if p and p.strip(" ,.;")]
     expanded: list[str] = []
     for p in raw_parts:
@@ -377,13 +427,20 @@ def split_commands(text: str) -> list[str]:
         else:
             expanded.append(p)
 
-    # Merge natural single-intent pairs (open paint + draw X; open youtube + play X)
+    # Merge natural single-intent pairs (open office + create doc/deck; open paint + draw X; open youtube + play X)
     merged: list[str] = []
     i = 0
     while i < len(expanded):
         cur = expanded[i]
         low = cur.lower()
         if (
+            i + 1 < len(expanded)
+            and re.fullmatch(r"(?:open|launch|start)\s+(?:microsoft\s+|ms\s+)?(?:powerpoint|excel|word)(?:\s+desktop(?:\s+app)?)?", low)
+            and re.match(r"^(?:create|make|generate|build|prepare|write|draft)\b", expanded[i + 1].strip(), re.I)
+        ):
+            merged.append(f"{cur} and {expanded[i + 1]}")
+            i += 2
+        elif (
             i + 1 < len(expanded)
             and low in ("open paint", "open ms paint", "open mspaint", "launch paint", "open paint 3d", "open 3d paint", "launch paint 3d")
             and expanded[i + 1].lower().startswith(("draw ", "sketch ", "paint ", "make ", "create "))
@@ -399,7 +456,7 @@ def split_commands(text: str) -> list[str]:
             i += 2
         elif (
             i + 1 < len(expanded)
-            and low in ("open youtube", "launch youtube", "go to youtube")
+            and low in ("open youtube", "launch youtube", "go to youtube", "open youtube music", "launch youtube music")
             and expanded[i + 1].lower().startswith(("play ", "watch "))
         ):
             merged.append(f"{expanded[i + 1]} on youtube")
@@ -578,6 +635,87 @@ def route_step(
     if re.search(r"\b(?:video\s+edit(?:ing|or)?\s+(?:in|with|on)\s+adobe|edit\s+(?:a\s+)?video\s+(?:in|with|on)\s+adobe|open\s+adobe(?:\s+for)?\s+video(?:\s+editing)?)\b", low):
         return RouteResult(kind="instant", actions=[{"do": "open", "name": "adobe express"}])
 
+    # Dedicated Task Control commands ("pause research, prioritize the excel task and then resume research")
+    if _TASK_CTRL_RE.match(norm):
+        return RouteResult(kind="task_control", intent_type="task_control", subject=norm)
+
+    # Concurrent Multitasking commands ("Research electric vehicles while organizing my Downloads folder")
+    if _MULTITASK_WHILE_RE.search(norm) and re.search(
+        r"\b(?:research|organiz|downloads|csv|excel|word|pdf|powerpoint|presentation|report|analyz|files?)\b",
+        norm,
+        re.I,
+    ):
+        return RouteResult(kind="multitask", intent_type="multitask_parallel", subject=norm)
+
+    # Microsoft Office Workflows (HIGHEST creation priority — handles both standalone AND compound "Open PowerPoint and make...")
+    office_app_hint = ""
+    office_body = norm
+    m_off_prefix = _OFFICE_COMPOUND_PREFIX_RE.match(norm)
+    if m_off_prefix:
+        office_app_hint = m_off_prefix.group(1).lower()
+        office_body = m_off_prefix.group(2).strip(" .!?")
+
+    m_off_act = re.match(
+        r"^(?:create|make|generate|build|prepare|write|draft)\s+(?:me\s+)?(?:an?\s+|my\s+)?(.+)$",
+        office_body,
+        re.I,
+    )
+    if m_off_act:
+        body_off = m_off_act.group(1).strip(" .!?")
+        if office_app_hint == "powerpoint" or re.search(
+            r"\b(?:powerpoint|pptx|ppt|presentation|slides?|slide\s+deck|deck)\b",
+            body_off,
+            re.I,
+        ):
+            n_slides = extract_slide_count(body_off, default=6)
+            topic = re.sub(
+                r"\b(?:\d{1,2}|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)[\s-]+slides?\b\s*",
+                "",
+                body_off,
+                flags=re.I,
+            )
+            topic = re.sub(
+                r"\b(?:powerpoint|pptx|ppt|presentation|slides?|slide\s+deck|deck)\b\s*(?:on|about|for|of)?\s*",
+                "",
+                topic,
+                flags=re.I,
+            ).strip(" .!?") or body_off
+            return RouteResult(
+                kind="office",
+                hint="powerpoint",
+                subject=topic,
+                intent_type="office_presentation",
+                slide_count=n_slides,
+            )
+        if office_app_hint == "excel" or re.search(
+            r"\b(?:excel|spreadsheet|workbook|xlsx|dashboard|expense\s+track(?:er|ing)|budget\s+sheet|expense\s+sheet|pivot\s+table)\b",
+            body_off,
+            re.I,
+        ):
+            topic = re.sub(
+                r"\b(?:excel|spreadsheet|workbook|xlsx|dashboard|budget\s+sheet|expense\s+sheet)\b\s*(?:on|about|for|of|with)?\s*",
+                "",
+                body_off,
+                flags=re.I,
+            ).strip(" .!?") or body_off
+            return RouteResult(
+                kind="office",
+                hint="excel",
+                subject=topic,
+                intent_type="office_spreadsheet",
+            )
+        if office_app_hint == "word" or re.search(
+            r"\b(?:word\s+(?:doc|document|file|report)|leave\s+letter|cover\s+letter|formal\s+letter|resume|project\s+report|lab\s+report|report|docx)\b",
+            body_off,
+            re.I,
+        ):
+            return RouteResult(
+                kind="office",
+                hint="word",
+                subject=body_off,
+                intent_type="office_document",
+            )
+
     # Dedicated Anime Creation Pipeline (16:9 widescreen cel-shaded keyframe + optional Adobe handoff)
     if (
         re.search(r"\b(?:create|make|generate|draw|render|animate|design)\b.*\banime\b", low)
@@ -590,7 +728,7 @@ def route_step(
             hint = "open_adobe"
         subj = re.sub(r"\b(?:open|launch)\s+adobe(?:\s+express|\s+firefly)?\s*(?:and\s+then|and|then)?\s*", "", norm, flags=re.I)
         subj = re.sub(r"\b(?:in|with|on|using)\s+adobe(?:\s+express|\s+firefly)?\b", "", subj, flags=re.I).strip(" ,.!?")
-        return RouteResult(kind="anime", subject=subj or norm, hint=hint)
+        return RouteResult(kind="anime", subject=subj or norm, hint=hint, intent_type="image_generation")
 
     paint_spec = parse_paint_spec(norm, active_window)
     if paint_spec is not None:
@@ -642,20 +780,20 @@ def route_step(
     # Windows File Explorer local file/folder open & search (NEVER leaks file requests to Google!)
     if _FILE_EXPLORER_GENERIC_RE.match(low):
         if "documents" in low:
-            return RouteResult(kind="local_reply", subject="file_open", hint="documents")
-        return RouteResult(kind="local_reply", subject="file_explorer", hint="")
+            return RouteResult(kind="local_reply", subject="file_open", hint="documents", intent_type="file_operation")
+        return RouteResult(kind="local_reply", subject="file_explorer", hint="", intent_type="file_operation")
 
     m_fsearch = _FILE_SEARCH_RE.match(norm_clean.rstrip(".!?"))
     if m_fsearch:
         fq = (m_fsearch.group(1) or m_fsearch.group(2) or m_fsearch.group(3) or "").strip(" \"'")
         if fq:
-            return RouteResult(kind="local_reply", subject="file_search", hint=fq)
+            return RouteResult(kind="local_reply", subject="file_search", hint=fq, intent_type="file_operation")
 
     m_fopen = _FILE_OPEN_RE.match(norm_clean.rstrip(".!?"))
     if m_fopen:
         fq = (m_fopen.group(1) or m_fopen.group(2) or "").strip(" \"'")
         if fq and not _POSITIONAL_RE.search(fq):
-            return RouteResult(kind="local_reply", subject="file_open", hint=fq)
+            return RouteResult(kind="local_reply", subject="file_open", hint=fq, intent_type="file_operation")
 
     # Explicit "open <X> in chrome / browser" -> open directly in browser
     m_open_web = re.fullmatch(r"(?:open|launch|go\s+to)\s+(?:the\s+)?(.+?)\s+(?:in|on)\s+(?:chrome|google\s+chrome|edge|browser)", low)
@@ -672,26 +810,41 @@ def route_step(
             "instagram": "https://www.instagram.com",
         }
         url = web_map.get(tgt) or (f"https://www.{tgt}.com" if re.fullmatch(r"[a-z0-9-]{2,30}", tgt) else f"https://www.google.com/search?q={quote_plus(tgt)}")
-        return RouteResult(kind="instant", actions=[{"do": "open", "name": url}])
+        return RouteResult(kind="instant", actions=[{"do": "open", "name": url}], intent_type="browser_navigation")
 
-    # Direct open: check Windows folders & local filenames FIRST, then Windows apps, falling back to browser only if not local!
-    m_open = re.fullmatch(r"(?:open|launch|go\s+to)\s+(?:the\s+|my\s+)?(.+?)(?:\s+app|\s+website|\s+site)?", low)
+    # Direct open: check Windows folders & local filenames FIRST, then explicit desktop apps (NO Google search fallback!)
+    m_open = re.fullmatch(
+        r"(?:open|launch|start|go\s+to)\s+(?:the\s+|my\s+)?(.+?)(?:\s+desktop(?:\s+app(?:lication)?)?|\s+app(?:lication)?|\s+website|\s+site)?",
+        low,
+    )
     if m_open:
         tgt = m_open.group(1).strip()
-        explicit_web = low.endswith((" website", " site"))
+        explicit_web = low.endswith((" website", " site")) or tgt.startswith(("http://", "https://", "www."))
+        explicit_desktop = bool(re.search(r"\b(?:desktop|app|application)\b", low))
         if not explicit_web:
             if tgt in _KNOWN_WIN_FOLDERS:
-                return RouteResult(kind="local_reply", subject="file_open", hint=tgt)
+                return RouteResult(kind="local_reply", subject="file_open", hint=tgt, intent_type="file_operation")
             if _LOCAL_FILE_EXT_RE.match(tgt) and not tgt.endswith((".com", ".org", ".net", ".io", ".ai", ".in", ".edu", ".gov")):
-                return RouteResult(kind="local_reply", subject="file_open", hint=tgt)
+                return RouteResult(kind="local_reply", subject="file_open", hint=tgt, intent_type="file_operation")
         if explicit_web and tgt in _WEB_ONLY_SITES:
-            return RouteResult(kind="instant", actions=[{"do": "open", "name": _WEB_ONLY_SITES[tgt]}])
-        if tgt in _WEB_ONLY_SITES:
-            return RouteResult(kind="instant", actions=[{"do": "open", "name": _WEB_ONLY_SITES[tgt]}])
-        if tgt in _KNOWN_APPS:
-            return RouteResult(kind="instant", actions=[{"do": "open", "name": tgt}])
+            return RouteResult(kind="instant", actions=[{"do": "open", "name": _WEB_ONLY_SITES[tgt]}], intent_type="browser_navigation")
+        if not explicit_desktop and tgt in _WEB_ONLY_SITES:
+            return RouteResult(kind="instant", actions=[{"do": "open", "name": _WEB_ONLY_SITES[tgt]}], intent_type="browser_navigation")
+        if explicit_web and tgt.startswith(("http://", "https://", "www.")):
+            url = tgt if tgt.startswith(("http://", "https://")) else f"https://{tgt}"
+            return RouteResult(kind="instant", actions=[{"do": "open", "name": url}], intent_type="browser_navigation")
+        if tgt in _KNOWN_APPS or explicit_desktop:
+            return RouteResult(
+                kind="instant",
+                actions=[{"do": "open", "name": tgt, "desktop_only": True}],
+                intent_type="desktop_app_launch",
+            )
         if 1 <= len(tgt.split()) <= 4 and not _POSITIONAL_RE.search(tgt) and not re.search(r"\b(?:file|folder|document|email|mail|tab|page|video|song)\b", tgt):
-            return RouteResult(kind="instant", actions=[{"do": "open", "name": tgt}])
+            return RouteResult(
+                kind="instant",
+                actions=[{"do": "open", "name": tgt, "desktop_only": True}],
+                intent_type="desktop_app_launch",
+            )
 
     # Direct typing/writing ("type bee", "type hello world", "write hello world")
     m_type = re.fullmatch(r"(?:type|write)\s+(.+)", norm_clean, re.I)
@@ -704,19 +857,19 @@ def route_step(
             return RouteResult(kind="instant", actions=[{"do": "type", "text": payload}])
 
     # Generic music / song playback ("play a song", "play music", "open and play a song")
-    if re.fullmatch(r"(?:open\s+and\s+)?(?:play|listen\s+to)\s+(?:a\s+|any\s+|some\s+|me\s+a\s+)?(?:music|songs?|tracks?)(?:\s+(?:on|from|in)\s+youtube)?", low):
+    if re.fullmatch(r"(?:open\s+and\s+)?(?:play|listen\s+to)\s+(?:a\s+|any\s+|some\s+|me\s+a\s+)?(?:music|songs?|tracks?)(?:\s+(?:on|from|in)\s+youtube(?:\s+music)?)?", low):
         url = resolve_youtube_watch_url("top trending hit song official audio") if resolve_yt_autoplay else "https://music.youtube.com"
-        return RouteResult(kind="instant", actions=[{"do": "open", "name": url, "reuse_tab": True}])
+        return RouteResult(kind="instant", actions=[{"do": "open", "name": url, "song_query": "trending music", "autoplay_media": True, "reuse_tab": True}])
 
     # Named song on YouTube ("play <song name> on youtube", "open and play <song name>", "play song <name>")
     m_yt = (
-        re.fullmatch(r"(?:open\s+and\s+)?(?:play|listen\s+to)\s+(?:the\s+|a\s+|an\s+|some\s+)?(?:song\s+|video\s+)?(.+?)\s+(?:on|from|in)\s+youtube", low)
+        re.fullmatch(r"(?:open\s+and\s+)?(?:play|listen\s+to)\s+(?:the\s+|a\s+|an\s+|some\s+)?(?:song\s+|video\s+)?(.+?)\s+(?:on|from|in)\s+youtube(?:\s+music)?", low)
         or re.fullmatch(r"play\s+youtube\s+(?:the\s+|a\s+)?(.+)", low)
     )
     if m_yt:
         q = m_yt.group(1).strip()
         url = resolve_youtube_watch_url(q) if resolve_yt_autoplay else f"https://www.youtube.com/results?search_query={quote_plus(q)}"
-        return RouteResult(kind="instant", actions=[{"do": "open", "name": url, "song_query": q, "reuse_tab": True}])
+        return RouteResult(kind="instant", actions=[{"do": "open", "name": url, "song_query": q, "autoplay_media": True, "reuse_tab": True}])
 
     m_sp = (
         re.fullmatch(r"(?:open\s+and\s+)?(?:play|listen\s+to)\s+(?:the\s+|a\s+|an\s+|some\s+)?(?:song\s+|video\s+)?(.+?)\s+(?:on|from|in)\s+spotify", low)
@@ -724,14 +877,14 @@ def route_step(
     )
     if m_sp:
         q = m_sp.group(1).strip()
-        return RouteResult(kind="instant", actions=[{"do": "open", "name": f"https://open.spotify.com/search/{quote(q)}", "reuse_tab": True}])
+        return RouteResult(kind="instant", actions=[{"do": "open", "name": f"https://open.spotify.com/search/{quote(q)}", "autoplay_media": True, "reuse_tab": True}])
 
     m_play = re.fullmatch(r"(?:open\s+and\s+)?(?:play|listen\s+to)\s+(?:the\s+|a\s+|an\s+|some\s+)?(?:song\s+|video\s+)?(.+)", low)
     if m_play:
         q = m_play.group(1).strip()
         if 1 <= len(q.split()) <= 14:
             url = resolve_youtube_watch_url(q) if resolve_yt_autoplay else f"https://www.youtube.com/results?search_query={quote_plus(q)}"
-            return RouteResult(kind="instant", actions=[{"do": "open", "name": url, "song_query": q, "reuse_tab": True}])
+            return RouteResult(kind="instant", actions=[{"do": "open", "name": url, "song_query": q, "autoplay_media": True, "reuse_tab": True}])
 
     # YouTube search inside the existing YouTube tab ("search youtube for X", "search for X on youtube")
     m_yt_search = (
@@ -750,10 +903,21 @@ def route_step(
         if q:
             return RouteResult(kind="instant", actions=[{"do": "open", "name": f"https://www.google.com/search?q={quote_plus(q)}", "reuse_tab": True}])
 
-    # Studio artwork generation ("draw Shin-chan", "create a 3D sphere")
+    # Studio artwork generation ("draw Shin-chan", "create a 3D sphere", "generate a beautiful landscape image")
     m_art = re.match(r"^(?:draw|paint|generate|create|make|render|illustrate|sketch)\s+(?:me\s+)?(?:an?\s+)?(.+)$", norm, re.I)
-    if m_art and not re.search(r"\b(?:email|mail|tab|folder|file|script|code|note|reminder|task|meeting)\b", m_art.group(1), re.I):
-        return RouteResult(kind="art", subject=m_art.group(1).strip(" .!?"))
+    if m_art and not re.search(
+        r"\b(?:email|mail|tab|folder|file|script|code|note|reminder|task|meeting|"
+        r"presentation|powerpoint|ppt|pptx|slides?|deck|excel|spreadsheet|workbook|dashboard|xlsx|expense|budget|pivot|"
+        r"word|document|report|letter|resume|essay|assignment|docx|pdf)\b",
+        m_art.group(1),
+        re.I,
+    ):
+        return RouteResult(kind="art", subject=m_art.group(1).strip(" .!?"), intent_type="image_generation")
+
+    # Dedicated Research task route ("research electric vehicles")
+    m_res = re.match(r"^research\s+(.+)$", norm, re.I)
+    if m_res:
+        return RouteResult(kind="chat", subject=norm, intent_type="research_task")
 
     # Conversational Q&A / general chat (no unnecessary screenshots unless UI/desktop action is requested)
     if _CHAT_START_RE.match(low) and not _SCREEN_REF_RE.search(low):

@@ -591,6 +591,75 @@ class TaskPlanner:
             )
         return TaskGraph(goal=goal, nodes=nodes)
 
+    def preview_shadow_plan(self, graph: TaskGraph, policy: Any | None = None) -> dict[str, Any]:
+        """Shadow Mode dry-run impact preview: apps, file changes, permissions, deps, risks, resources."""
+        import hashlib
+        from .contracts import ActionRequest, ShadowPlanPreview
+
+        apps: set[str] = set()
+        files: list[str] = []
+        perms: set[str] = set()
+        risks: list[str] = []
+        resources: set[str] = set()
+        deps: dict[str, tuple[str, ...]] = {}
+        needs_approval = False
+
+        for n in graph.nodes:
+            spec = self.registry.get(n.tool_name)
+            deps[n.step_id] = tuple(n.depends_on)
+            p = n.parameters or {}
+            if spec is not None:
+                perms.add(spec.required_scope.value)
+                if spec.risk_level.requires_explicit_approval:
+                    needs_approval = True
+                    risks.append(f"{n.step_id}: {n.tool_name} requires approval ({spec.risk_level.value})")
+            if n.tool_name in ("open_target", "arrange_window", "restore_window"):
+                target = str(p.get("name") or p.get("title") or "").strip()
+                if target:
+                    apps.add(target[:48])
+                resources.add("desktop")
+            if n.tool_name in ("click_element", "type_text", "press_key", "drag_path"):
+                resources.update(("mouse", "keyboard", "foreground_window"))
+            if n.tool_name in ("write_workspace_doc", "write_spreadsheet_cell", "office_create_word", "office_create_excel", "office_create_pptx"):
+                fp = str(p.get("path") or p.get("output_path") or "").strip()
+                if fp:
+                    files.append(fp)
+                    resources.add(f"file:{fp}")
+            if n.tool_name.startswith("office_"):
+                apps.add(n.tool_name.replace("office_create_", "office:"))
+                resources.add(f"office:{n.tool_name.replace('office_create_', '')}")
+            if policy is not None:
+                dec = policy.evaluate(ActionRequest(action_type=n.tool_name, parameters=p), mode="dry-run")
+                if dec.requires_approval:
+                    needs_approval = True
+
+        sig_raw = json.dumps({"goal": graph.goal, "steps": [(n.step_id, n.tool_name, sorted(n.depends_on)) for n in graph.nodes]}, sort_keys=True)
+        fp_hash = hashlib.sha256(sig_raw.encode("utf-8")).hexdigest()[:16]
+        preview = ShadowPlanPreview(
+            goal=graph.goal,
+            apps_involved=tuple(sorted(apps)),
+            expected_file_changes=tuple(files),
+            required_permissions=tuple(sorted(perms)),
+            dependencies=deps,
+            risks=tuple(risks),
+            estimated_resources=tuple(sorted(resources)),
+            step_count=len(graph.nodes),
+            requires_approval=needs_approval,
+            plan_fingerprint=fp_hash,
+        )
+        return {
+            "goal": preview.goal,
+            "apps_involved": list(preview.apps_involved),
+            "expected_file_changes": list(preview.expected_file_changes),
+            "required_permissions": list(preview.required_permissions),
+            "dependencies": {k: list(v) for k, v in preview.dependencies.items()},
+            "risks": list(preview.risks),
+            "estimated_resources": list(preview.estimated_resources),
+            "step_count": preview.step_count,
+            "requires_approval": preview.requires_approval,
+            "plan_fingerprint": preview.plan_fingerprint,
+        }
+
 
 class ClosedLoopOrchestrator:
     """Executes `TaskGraph` DAGs through the Observe -> Gate -> Act -> Verify -> Recover loop (§08)."""
@@ -604,6 +673,7 @@ class ClosedLoopOrchestrator:
         max_steps_per_task: int = 30,
         max_identical_failures: int = 3,
         max_duration_s: float = 180.0,
+        cost_budget_usd: float = 1.0,
         pause_on_unexpected_dialog: bool = True,
     ) -> None:
         self.registry = registry
@@ -612,6 +682,7 @@ class ClosedLoopOrchestrator:
         self.max_steps_per_task = max(3, int(max_steps_per_task))
         self.max_identical_failures = max(2, int(max_identical_failures))
         self.max_duration_s = max(0.05, float(max_duration_s))
+        self.cost_budget_usd = max(0.0, float(cost_budget_usd))
         self.pause_on_unexpected_dialog = bool(pause_on_unexpected_dialog)
         self._rev_lock = threading.RLock()
         self._active_graph: TaskGraph | None = None
